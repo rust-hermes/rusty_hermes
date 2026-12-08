@@ -23,13 +23,15 @@ fn create_error_kinds() {
     ];
     for (kind, ctor) in kinds {
         let err = rt.create_error(kind, "boom").unwrap();
-        rt.global().set("err", err.into()).unwrap();
+        rt.global().set("err", err).unwrap();
         let ok = rt
             .eval(&format!(
                 "err instanceof {ctor} && err.name === '{ctor}' && err.message === 'boom'"
             ))
             .unwrap();
         assert_eq!(ok.as_bool(), Some(true), "{ctor}");
+        assert_eq!(JsErrorKind::from_name(ctor), Some(kind));
+        assert_eq!(kind.name(), ctor);
     }
 }
 
@@ -47,13 +49,13 @@ fn string_length_counts_utf16_code_units() {
 #[test]
 fn value_is_integer() {
     let rt = Runtime::new().unwrap();
-    assert!(Value::from_number(3.0).is_integer());
-    assert!(Value::from_number(-0.0).is_integer());
-    assert!(!Value::from_number(3.5).is_integer());
-    assert!(!Value::from_number(f64::NAN).is_integer());
-    assert!(!Value::from_number(f64::INFINITY).is_integer());
+    assert!(Value::from_number(&rt, 3.0).is_integer());
+    assert!(Value::from_number(&rt, -0.0).is_integer());
+    assert!(!Value::from_number(&rt, 3.5).is_integer());
+    assert!(!Value::from_number(&rt, f64::NAN).is_integer());
+    assert!(!Value::from_number(&rt, f64::INFINITY).is_integer());
     assert!(!rt.eval("'3'").unwrap().is_integer());
-    assert!(!Value::undefined().is_integer());
+    assert!(!Value::undefined(&rt).is_integer());
 }
 
 // -- Array --------------------------------------------------------------------
@@ -61,14 +63,14 @@ fn value_is_integer() {
 #[test]
 fn array_push() {
     let rt = Runtime::new().unwrap();
-    let arr = Array::new(&rt, 0);
+    let arr = Array::new(&rt, 0).unwrap();
     let len = arr
-        .push(&[Value::from_number(1.0), JsString::new(&rt, "a").into()])
+        .push(&[Value::from_number(&rt, 1.0), JsString::new(&rt, "a").into()])
         .unwrap();
     assert_eq!(len, 2);
     assert_eq!(arr.push(&[]).unwrap(), 2);
 
-    rt.global().set("arr", arr.into()).unwrap();
+    rt.global().set("arr", arr).unwrap();
     let ok = rt
         .eval("arr.length === 2 && arr[0] === 1 && arr[1] === 'a'")
         .unwrap();
@@ -79,7 +81,9 @@ fn array_push() {
 fn array_push_to_frozen_array_fails() {
     let rt = Runtime::new().unwrap();
     let arr = rt.eval("Object.freeze([1])").unwrap().into_array().unwrap();
-    assert!(arr.push(&[Value::from_number(2.0)]).is_err());
+    assert!(arr.push(&[Value::from_number(&rt, 2.0)]).is_err());
+    // And the failure does not poison later calls.
+    assert_eq!(rt.eval("1").unwrap().as_number(), Some(1.0));
 }
 
 // -- ArrayBuffer / MutableBuffer ----------------------------------------------
@@ -95,15 +99,15 @@ fn detach_runtime() -> Runtime {
 #[test]
 fn array_buffer_is_detached() {
     let rt = detach_runtime();
-    let buf = ArrayBuffer::new(&rt, 8);
+    let buf = ArrayBuffer::new(&rt, 8).unwrap();
     assert!(!buf.is_detached().unwrap());
 
-    rt.global().set("buf", buf.into()).unwrap();
+    rt.global().set("buf", buf).unwrap();
     rt.eval("HermesInternal.detachArrayBuffer(buf)").unwrap();
     let buf = rt.global().get("buf").unwrap().into_array_buffer().unwrap();
     assert!(buf.is_detached().unwrap());
     assert_eq!(buf.size(), 0);
-    assert_eq!(buf.data(), &[] as &[u8]);
+    assert!(buf.data().is_empty());
     assert!(buf.try_get_mutable_buffer().unwrap().is_none());
     assert!(Uint8Array::with_buffer(&rt, &buf, 0, 0).is_err());
 }
@@ -124,34 +128,36 @@ fn views_of_detached_buffers_are_empty() {
 #[test]
 fn mutable_buffer_survives_detach() {
     let rt = detach_runtime();
-    let mut buf = ArrayBuffer::new(&rt, 2);
-    buf.data_mut().copy_from_slice(&[5, 6]);
+    let buf = ArrayBuffer::new(&rt, 2).unwrap();
+    buf.write(0, &[5, 6]).unwrap();
     let mb = buf.try_get_mutable_buffer().unwrap().unwrap();
 
-    rt.global().set("buf", buf.into()).unwrap();
+    rt.global().set("buf", buf).unwrap();
     rt.eval("HermesInternal.detachArrayBuffer(buf)").unwrap();
-    assert_eq!(mb.data(), &[5, 6]);
+    assert_eq!(mb.to_vec(), vec![5, 6]);
 }
 
 #[test]
 fn mutable_buffer_shares_memory_with_array_buffer() {
     let rt = Runtime::new().unwrap();
-    let buf = ArrayBuffer::new(&rt, 4);
-    let mut mb = buf
+    let buf = ArrayBuffer::new(&rt, 4).unwrap();
+    let mb = buf
         .try_get_mutable_buffer()
         .unwrap()
         .expect("native buffer");
     assert_eq!(mb.size(), 4);
-    mb.data_mut().copy_from_slice(&[1, 2, 3, 4]);
+    mb.write(0, &[1, 2, 3, 4]).unwrap();
 
-    rt.global().set("buf", buf.into()).unwrap();
+    rt.global().set("buf", buf).unwrap();
     let sum = rt
         .eval("new Uint8Array(buf).reduce((a, b) => a + b)")
         .unwrap();
     assert_eq!(sum.as_number(), Some(10.0));
 
+    // JS writes are visible through the Cell slice we already hold.
+    let cells = mb.data();
     rt.eval("new Uint8Array(buf)[0] = 42").unwrap();
-    assert_eq!(mb.data()[0], 42);
+    assert_eq!(cells[0].get(), 42);
 }
 
 #[test]
@@ -169,11 +175,11 @@ fn mutable_buffer_is_none_for_js_buffers() {
 fn mutable_buffer_outlives_runtime() {
     let mb = {
         let rt = Runtime::new().unwrap();
-        let mut buf = ArrayBuffer::new(&rt, 3);
-        buf.data_mut().copy_from_slice(&[7, 8, 9]);
+        let buf = ArrayBuffer::new(&rt, 3).unwrap();
+        buf.write(0, &[7, 8, 9]).unwrap();
         buf.try_get_mutable_buffer().unwrap().unwrap()
     };
-    assert_eq!(mb.data(), &[7, 8, 9]);
+    assert_eq!(mb.to_vec(), vec![7, 8, 9]);
 }
 
 // -- TypedArray / Uint8Array ----------------------------------------------------
@@ -199,6 +205,7 @@ fn typed_array_from_js() {
     assert_eq!(ta.byte_offset().unwrap(), 0);
     assert_eq!(ta.buffer().unwrap().size(), 12);
     assert!(!ta.is_uint8_array());
+    assert_eq!(ta.to_bytes().unwrap().len(), 12);
 
     assert!(
         rt.eval("new Int32Array(1)")
@@ -224,9 +231,11 @@ fn uint8_array_new_and_bytes() {
 
     let arr = Uint8Array::from_bytes(&rt, &[1, 2, 3]).unwrap();
     assert_eq!(arr.to_vec().unwrap(), vec![1, 2, 3]);
-    rt.global().set("u8", arr.into()).unwrap();
+    arr.write(1, &[9]).unwrap();
+    assert!(arr.write(2, &[1, 2]).is_err());
+    rt.global().set("u8", arr).unwrap();
     let ok = rt
-        .eval("u8 instanceof Uint8Array && u8.join() === '1,2,3'")
+        .eval("u8 instanceof Uint8Array && u8.join() === '1,9,3'")
         .unwrap();
     assert_eq!(ok.as_bool(), Some(true));
 }
@@ -234,8 +243,8 @@ fn uint8_array_new_and_bytes() {
 #[test]
 fn uint8_array_with_buffer() {
     let rt = Runtime::new().unwrap();
-    let mut buf = ArrayBuffer::new(&rt, 4);
-    buf.data_mut().copy_from_slice(&[10, 20, 30, 40]);
+    let buf = ArrayBuffer::new(&rt, 4).unwrap();
+    buf.write(0, &[10, 20, 30, 40]).unwrap();
 
     let view = Uint8Array::with_buffer(&rt, &buf, 1, 2).unwrap();
     assert_eq!(view.byte_offset().unwrap(), 1);

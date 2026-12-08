@@ -1,0 +1,5 @@
+error: #[hermes_op] parameters must be plain identifiers
+ --> tests/ui/op_pattern_arg.rs:4:8
+  |
+4 | fn add((a, b): (f64, f64)) -> f64 {
+  |        ^^^^^^

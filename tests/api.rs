@@ -1,6 +1,6 @@
 use rusty_hermes::{
     Array, ArrayBuffer, BigInt, Function, JsString, Object, PropNameId, Runtime, RuntimeConfig,
-    Scope, Value, WeakObject, hermes_op,
+    Value, WeakObject, hermes_op,
 };
 
 #[test]
@@ -39,21 +39,34 @@ fn eval_undefined_null() {
 }
 
 #[test]
+fn eval_bytes_accepts_source() {
+    let rt = Runtime::new().unwrap();
+    let val = rt.eval_bytes(b"6 * 7", "bytes.js").unwrap();
+    assert_eq!(val.as_number(), Some(42.0));
+}
+
+#[test]
 fn global_property() {
     let rt = Runtime::new().unwrap();
     let global = rt.global();
 
-    // Set a number
-    global.set("x", Value::from_number(42.0)).unwrap();
+    // Set a number directly; anything IntoJs works.
+    global.set("x", 42.0).unwrap();
     let val = rt.eval("x").unwrap();
     assert_eq!(val.as_number(), Some(42.0));
 
     // Set a string
     let js_str = JsString::new(&rt, "hello from rust");
-    global.set("greeting", js_str.into()).unwrap();
+    global.set("greeting", js_str).unwrap();
     let val2 = rt.eval("greeting").unwrap();
     let s: JsString = val2.into_string().unwrap();
     assert_eq!(s.to_rust_string().unwrap(), "hello from rust");
+
+    // &str and bool too
+    global.set("label", "plain").unwrap();
+    global.set("flag", true).unwrap();
+    let ok = rt.eval("label === 'plain' && flag === true").unwrap();
+    assert_eq!(ok.as_bool(), Some(true));
 }
 
 #[test]
@@ -72,8 +85,8 @@ fn object_get_set() {
     let b_str: JsString = b.into_string().unwrap();
     assert_eq!(b_str.to_rust_string().unwrap(), "two");
 
-    assert!(obj.has("a"));
-    assert!(!obj.has("nonexistent"));
+    assert!(obj.has("a").unwrap());
+    assert!(!obj.has("nonexistent").unwrap());
 }
 
 #[test]
@@ -85,7 +98,7 @@ fn object_property_names() {
         .into_object()
         .unwrap();
     let names = obj.property_names().unwrap();
-    assert_eq!(names.len(), 3);
+    assert_eq!(names.len().unwrap(), 3);
 }
 
 #[test]
@@ -93,34 +106,42 @@ fn array_ops() {
     let rt = Runtime::new().unwrap();
     let arr: Array = rt.eval("[10, 20, 30]").unwrap().into_array().unwrap();
 
-    assert_eq!(arr.len(), 3);
-    assert!(!arr.is_empty());
+    assert_eq!(arr.len().unwrap(), 3);
+    assert!(!arr.is_empty().unwrap());
 
     assert_eq!(arr.get(0).unwrap().as_number(), Some(10.0));
     assert_eq!(arr.get(1).unwrap().as_number(), Some(20.0));
     assert_eq!(arr.get(2).unwrap().as_number(), Some(30.0));
 
     // Set a value
-    arr.set(1, Value::from_number(99.0)).unwrap();
+    arr.set(1, 99.0).unwrap();
     let check = rt.eval("[10, 20, 30]").unwrap().into_array().unwrap();
     // Original array was mutated
     assert_eq!(arr.get(1).unwrap().as_number(), Some(99.0));
     // New array is independent
     assert_eq!(check.get(1).unwrap().as_number(), Some(20.0));
+
+    let all: Vec<f64> = arr
+        .to_vec()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_number().unwrap())
+        .collect();
+    assert_eq!(all, vec![10.0, 99.0, 30.0]);
 }
 
 #[test]
 fn create_array() {
     let rt = Runtime::new().unwrap();
-    let arr = Array::new(&rt, 3);
-    assert_eq!(arr.len(), 3);
-    arr.set(0, Value::from_number(1.0)).unwrap();
-    arr.set(1, Value::from_number(2.0)).unwrap();
-    arr.set(2, Value::from_number(3.0)).unwrap();
+    let arr = Array::new(&rt, 3).unwrap();
+    assert_eq!(arr.len().unwrap(), 3);
+    arr.set(0, 1.0).unwrap();
+    arr.set(1, 2.0).unwrap();
+    arr.set(2, 3.0).unwrap();
 
     // Put it on global and read back
     let global = rt.global();
-    global.set("myArr", arr.into()).unwrap();
+    global.set("myArr", arr).unwrap();
     let sum = rt.eval("myArr[0] + myArr[1] + myArr[2]").unwrap();
     assert_eq!(sum.as_number(), Some(6.0));
 }
@@ -187,7 +208,7 @@ fn function_call() {
         .into_function()
         .unwrap();
 
-    let result = func.call(&[Value::from_number(21.0)]).unwrap();
+    let result = func.call(&[Value::from_number(&rt, 21.0)]).unwrap();
     assert_eq!(result.as_number(), Some(42.0));
 }
 
@@ -198,8 +219,14 @@ fn eval_error() {
     assert!(result.is_err());
     let err = result.unwrap_err();
     match err {
-        rusty_hermes::Error::JsException(msg) => {
-            assert!(msg.contains("oops"), "error message was: {msg}");
+        rusty_hermes::Error::JsException {
+            message,
+            name,
+            stack,
+        } => {
+            assert_eq!(message, "oops");
+            assert_eq!(name.as_deref(), Some("Error"));
+            assert!(stack.is_some());
         }
         other => panic!("expected JsException, got: {other:?}"),
     }
@@ -258,17 +285,19 @@ fn value_kind() {
 
 #[test]
 fn value_constructors() {
-    let u = Value::undefined();
+    let rt = Runtime::new().unwrap();
+    let u = Value::undefined(&rt);
     assert!(u.is_undefined());
 
-    let n = Value::null();
+    let n = Value::null(&rt);
     assert!(n.is_null());
 
-    let b = Value::from_bool(true);
+    let b = Value::from_bool(&rt, true);
     assert_eq!(b.as_bool(), Some(true));
 
-    let num = Value::from_number(3.125);
+    let num = Value::from_number(&rt, 3.125);
     assert_eq!(num.as_number(), Some(3.125));
+    assert!(std::ptr::eq(num.runtime(), &rt));
 }
 
 #[test]
@@ -293,6 +322,7 @@ fn js_string_operations() {
     assert!(s1.strict_equals(&s2));
     assert!(!s1.strict_equals(&s3));
     assert_eq!(s1.to_rust_string().unwrap(), "hello");
+    assert!(s1.duplicate().strict_equals(&s1));
 }
 
 #[test]
@@ -301,6 +331,9 @@ fn runtime_with_config_default() {
     let rt = Runtime::with_config(config).unwrap();
     let val = rt.eval("1 + 2").unwrap();
     assert_eq!(val.as_number(), Some(3.0));
+
+    let rt = Runtime::with_config(RuntimeConfig::default()).unwrap();
+    assert_eq!(rt.eval("2 + 2").unwrap().as_number(), Some(4.0));
 }
 
 #[test]
@@ -323,8 +356,20 @@ fn runtime_with_config_no_intl() {
     assert_eq!(val.as_number(), Some(3.0));
 }
 
+#[test]
+fn runtime_with_gc_config() {
+    let config = RuntimeConfig::builder()
+        .init_heap_size(4 << 20)
+        .max_heap_size(256 << 20)
+        .gc_name("test-gc")
+        .record_gc_stats(true)
+        .build();
+    let rt = Runtime::with_config(config).unwrap();
+    assert_eq!(rt.eval("1 + 2").unwrap().as_number(), Some(3.0));
+}
+
 // ---------------------------------------------------------------------------
-// New API tests
+// Values
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -335,8 +380,13 @@ fn value_to_js_string() {
     assert_eq!(s.to_rust_string().unwrap(), "42");
 
     let val2 = rt.eval("true").unwrap();
-    let s2 = val2.to_js_string().unwrap();
-    assert_eq!(s2.to_rust_string().unwrap(), "true");
+    assert_eq!(val2.to_rust_string().unwrap(), "true");
+
+    // Primitives built in Rust know their runtime too.
+    assert_eq!(
+        Value::from_number(&rt, 1.5).to_rust_string().unwrap(),
+        "1.5"
+    );
 }
 
 #[test]
@@ -351,6 +401,17 @@ fn value_duplicate() {
     let s1 = rt.eval("'hello'").unwrap();
     let s2 = s1.duplicate();
     assert!(s1.strict_equals(&s2));
+}
+
+#[test]
+fn value_strict_equals_primitives() {
+    let rt = Runtime::new().unwrap();
+    assert!(Value::from_number(&rt, 1.0).strict_equals(&Value::from_number(&rt, 1.0)));
+    assert!(!Value::from_number(&rt, 1.0).strict_equals(&Value::from_number(&rt, 2.0)));
+    assert!(!Value::from_number(&rt, f64::NAN).strict_equals(&Value::from_number(&rt, f64::NAN)));
+    assert!(Value::null(&rt).strict_equals(&Value::null(&rt)));
+    assert!(!Value::null(&rt).strict_equals(&Value::undefined(&rt)));
+    assert!(!Value::from_bool(&rt, true).strict_equals(&Value::from_number(&rt, 1.0)));
 }
 
 #[test]
@@ -369,14 +430,14 @@ fn bigint_operations() {
     assert!(bi.is_i64());
     assert_eq!(bi.truncate_to_i64(), -42);
 
-    let s = bi.to_js_string(10);
+    let s = bi.to_js_string(10).unwrap();
     assert_eq!(s.to_rust_string().unwrap(), "-42");
 
     let bi2 = BigInt::from_u64(&rt, 100);
     assert!(bi2.is_u64());
     assert_eq!(bi2.truncate_to_u64(), 100);
 
-    let s2 = bi2.to_js_string(16);
+    let s2 = bi2.to_js_string(16).unwrap();
     assert_eq!(s2.to_rust_string().unwrap(), "64");
 }
 
@@ -388,6 +449,7 @@ fn bigint_strict_equals() {
     let c = BigInt::from_i64(&rt, 99);
     assert!(a.strict_equals(&b));
     assert!(!a.strict_equals(&c));
+    assert!(a.duplicate().strict_equals(&a));
 }
 
 #[test]
@@ -408,30 +470,57 @@ fn function_call_with_this() {
 fn object_external_memory_pressure() {
     let rt = Runtime::new().unwrap();
     let obj = Object::new(&rt);
-    // Just verify it doesn't crash
-    obj.set_external_memory_pressure(1024);
+    obj.set_external_memory_pressure(1024).unwrap();
 }
 
 #[test]
-fn object_native_state() {
+fn object_native_state_typed() {
     let rt = Runtime::new().unwrap();
     let obj = Object::new(&rt);
 
     assert!(!obj.has_native_state());
+    assert!(obj.native_state::<u64>().is_none());
 
-    unsafe extern "C" fn noop(_data: *mut std::ffi::c_void) {}
+    obj.set_native_state(42u64).unwrap();
+    assert!(obj.has_native_state());
+    assert_eq!(*obj.native_state::<u64>().unwrap(), 42);
+    // Wrong type → None, not a crash.
+    assert!(obj.native_state::<String>().is_none());
+
+    // Replacing drops the old value.
+    let dropped = std::rc::Rc::new(std::cell::Cell::new(false));
+    struct Flag(std::rc::Rc<std::cell::Cell<bool>>);
+    impl Drop for Flag {
+        fn drop(&mut self) {
+            self.0.set(true);
+        }
+    }
+    obj.set_native_state(Flag(dropped.clone())).unwrap();
+    assert!(!dropped.get());
+    obj.set_native_state(1u8).unwrap();
+    // The old state is a GC-managed cell; it is freed on the next collection.
+    rt.collect_garbage("test").unwrap();
+    assert!(dropped.get());
+    assert_eq!(*obj.native_state::<u8>().unwrap(), 1);
+}
+
+#[test]
+fn object_native_state_raw() {
+    let rt = Runtime::new().unwrap();
+    let obj = Object::new(&rt);
+
+    unsafe extern "C" fn free_u64(data: *mut std::ffi::c_void) {
+        drop(unsafe { Box::from_raw(data as *mut u64) });
+    }
 
     let data = Box::into_raw(Box::new(42u64)) as *mut std::ffi::c_void;
-    unsafe { obj.set_native_state(data, noop) };
+    unsafe { obj.set_native_state_raw(data, free_u64).unwrap() };
 
     assert!(obj.has_native_state());
-    let ptr = obj.get_native_state();
-    assert!(!ptr.is_null());
-    let val = unsafe { *(ptr as *const u64) };
-    assert_eq!(val, 42);
-
-    // Clean up manually since our noop finalizer doesn't free
-    unsafe { drop(Box::from_raw(ptr as *mut u64)) };
+    let ptr = obj.native_state_raw().unwrap();
+    assert_eq!(unsafe { *(ptr.as_ptr() as *const u64) }, 42);
+    // Raw state is never misread as typed state.
+    assert!(obj.native_state::<u64>().is_none());
 }
 
 #[test]
@@ -439,6 +528,7 @@ fn object_is_host_object() {
     let rt = Runtime::new().unwrap();
     let obj = Object::new(&rt);
     assert!(!obj.is_host_object());
+    assert!(obj.host_object_data().is_none());
 }
 
 #[test]
@@ -462,23 +552,36 @@ fn propnameid_equals() {
 fn propnameid_from_string() {
     let rt = Runtime::new().unwrap();
     let s = JsString::new(&rt, "test");
-    let name = PropNameId::from_string(&rt, &s);
+    let name = PropNameId::from_string(&rt, &s).unwrap();
     assert_eq!(name.to_rust_string().unwrap(), "test");
+}
+
+#[test]
+fn propnameid_from_ascii_rejects_non_ascii() {
+    let rt = Runtime::new().unwrap();
+    assert!(PropNameId::from_ascii(&rt, "héllo").is_err());
+    assert_eq!(
+        PropNameId::from_ascii(&rt, "hello")
+            .unwrap()
+            .to_rust_string()
+            .unwrap(),
+        "hello"
+    );
 }
 
 #[test]
 fn array_buffer_create() {
     let rt = Runtime::new().unwrap();
-    let mut buf = ArrayBuffer::new(&rt, 16);
+    let buf = ArrayBuffer::new(&rt, 16).unwrap();
     assert_eq!(buf.size(), 16);
 
-    let data = buf.data_mut();
-    data[0] = 0xAA;
-    data[1] = 0xBB;
+    buf.write(0, &[0xAA, 0xBB]).unwrap();
+    assert_eq!(buf.data()[0].get(), 0xAA);
+    assert_eq!(buf.data()[1].get(), 0xBB);
+    assert_eq!(&buf.to_vec()[..2], &[0xAA, 0xBB]);
 
-    let data_read = buf.data();
-    assert_eq!(data_read[0], 0xAA);
-    assert_eq!(data_read[1], 0xBB);
+    // Out-of-range writes are errors, not memory corruption.
+    assert!(buf.write(15, &[1, 2]).is_err());
 }
 
 #[test]
@@ -493,7 +596,7 @@ fn array_buffer_from_js() {
 #[test]
 fn array_buffer_into_value() {
     let rt = Runtime::new().unwrap();
-    let buf = ArrayBuffer::new(&rt, 4);
+    let buf = ArrayBuffer::new(&rt, 4).unwrap();
     let val: Value = buf.into();
     assert!(val.is_object());
 }
@@ -502,23 +605,11 @@ fn array_buffer_into_value() {
 fn weak_object_lock() {
     let rt = Runtime::new().unwrap();
     let obj = Object::new(&rt);
-    let weak = WeakObject::new(&rt, &obj);
+    let weak = WeakObject::new(&rt, &obj).unwrap();
     // Object is still alive, so lock should succeed
     let locked = weak.lock().unwrap();
     assert!(locked.is_some());
     assert!(locked.unwrap().is_object());
-}
-
-#[test]
-fn scope_create() {
-    let rt = Runtime::new().unwrap();
-    {
-        let _scope = Scope::new(&rt);
-        let _val = rt.eval("42").unwrap();
-    }
-    // After scope drops, eval still works
-    let val = rt.eval("1 + 1").unwrap();
-    assert_eq!(val.as_number(), Some(2.0));
 }
 
 #[test]
@@ -583,6 +674,19 @@ fn watch_time_limit() {
 }
 
 #[test]
+fn watch_time_limit_stops_infinite_loop() {
+    let rt = Runtime::new().unwrap();
+    rt.watch_time_limit(200);
+    let err = rt.eval("while (true) {}").unwrap_err();
+    assert!(
+        err.to_string().contains("timed out"),
+        "unexpected error: {err}"
+    );
+    rt.unwatch_time_limit();
+    assert_eq!(rt.eval("1 + 1").unwrap().as_number(), Some(2.0));
+}
+
+#[test]
 fn drain_microtasks() {
     let rt = Runtime::new().unwrap();
     let drained = rt.drain_microtasks().unwrap();
@@ -595,9 +699,8 @@ fn object_get_set_with_propname() {
     let obj = Object::new(&rt);
     let key = PropNameId::from_utf8(&rt, "myProp");
 
-    obj.set_with_propname(&key, Value::from_number(99.0))
-        .unwrap();
-    assert!(obj.has_with_propname(&key));
+    obj.set_with_propname(&key, 99.0).unwrap();
+    assert!(obj.has_with_propname(&key).unwrap());
 
     let val = obj.get_with_propname(&key).unwrap();
     assert_eq!(val.as_number(), Some(99.0));
@@ -606,17 +709,13 @@ fn object_get_set_with_propname() {
 #[test]
 fn js_string_from_ascii() {
     let rt = Runtime::new().unwrap();
-    let s = JsString::from_ascii(&rt, "hello ascii");
+    let s = JsString::from_ascii(&rt, "hello ascii").unwrap();
     assert_eq!(s.to_rust_string().unwrap(), "hello ascii");
+    assert!(JsString::from_ascii(&rt, "héllo").is_err());
 }
 
 #[test]
-fn host_object_create() {
-    use rusty_hermes::{
-        HermesHostObjectFinalizer, HermesHostObjectGetCallback,
-        HermesHostObjectGetPropertyNamesCallback, HermesHostObjectSetCallback,
-    };
-
+fn host_object_create_raw() {
     unsafe extern "C" fn get_cb(
         _rt: *mut libhermes_sys::HermesRt,
         _name: *const std::ffi::c_void,
@@ -628,35 +727,9 @@ fn host_object_create() {
         }
     }
 
-    unsafe extern "C" fn set_cb(
-        _rt: *mut libhermes_sys::HermesRt,
-        _name: *const std::ffi::c_void,
-        _value: *const libhermes_sys::HermesValue,
-        _user_data: *mut std::ffi::c_void,
-    ) {
-    }
-
-    unsafe extern "C" fn get_names_cb(
-        _rt: *mut libhermes_sys::HermesRt,
-        out_count: *mut usize,
-        _user_data: *mut std::ffi::c_void,
-    ) -> *mut *mut std::ffi::c_void {
-        unsafe { *out_count = 0 };
-        std::ptr::null_mut()
-    }
-
-    unsafe extern "C" fn finalizer(_user_data: *mut std::ffi::c_void) {}
-
     let rt = Runtime::new().unwrap();
     let host_obj = unsafe {
-        Object::create_host_object(
-            &rt,
-            get_cb as HermesHostObjectGetCallback,
-            set_cb as HermesHostObjectSetCallback,
-            get_names_cb as HermesHostObjectGetPropertyNamesCallback,
-            std::ptr::null_mut(),
-            finalizer as HermesHostObjectFinalizer,
-        )
+        Object::create_host_object(&rt, get_cb, None, None, std::ptr::null_mut(), None).unwrap()
     };
 
     assert!(host_obj.is_host_object());
@@ -664,20 +737,25 @@ fn host_object_create() {
     // Getting any property should return 42
     let val = host_obj.get("anything").unwrap();
     assert_eq!(val.as_number(), Some(42.0));
+
+    // The JSI default `set` throws a TypeError, which surfaces as an error.
+    assert!(host_obj.set("x", 1.0).is_err());
+    // And no enumerable names by default.
+    assert_eq!(host_obj.property_names().unwrap().len().unwrap(), 0);
 }
 
 // =============================================================================
-// New API coverage tests
+// Properties
 // =============================================================================
 
 #[test]
 fn delete_property() {
     let rt = Runtime::new().unwrap();
     let obj = Object::new(&rt);
-    obj.set("foo", Value::from_number(1.0)).unwrap();
-    assert!(obj.has("foo"));
+    obj.set("foo", 1.0).unwrap();
+    assert!(obj.has("foo").unwrap());
     obj.delete("foo").unwrap();
-    assert!(!obj.has("foo"));
+    assert!(!obj.has("foo").unwrap());
 }
 
 #[test]
@@ -685,20 +763,20 @@ fn delete_property_with_propname() {
     let rt = Runtime::new().unwrap();
     let obj = Object::new(&rt);
     let key = PropNameId::from_utf8(&rt, "bar");
-    obj.set("bar", Value::from_number(2.0)).unwrap();
-    assert!(obj.has("bar"));
+    obj.set("bar", 2.0).unwrap();
+    assert!(obj.has("bar").unwrap());
     obj.delete_with_propname(&key).unwrap();
-    assert!(!obj.has("bar"));
+    assert!(!obj.has("bar").unwrap());
 }
 
 #[test]
 fn delete_property_with_value() {
     let rt = Runtime::new().unwrap();
     let obj = Object::new(&rt);
-    obj.set("baz", Value::from_number(3.0)).unwrap();
+    obj.set("baz", 3.0).unwrap();
     let key = Value::from(JsString::new(&rt, "baz"));
     obj.delete_with_value(&key).unwrap();
-    assert!(!obj.has("baz"));
+    assert!(!obj.has("baz").unwrap());
 }
 
 #[test]
@@ -708,13 +786,13 @@ fn computed_property_access() {
     let val = rt.eval("[10, 20, 30]").unwrap();
     let obj: Object = val.into_object().unwrap();
 
-    let key = Value::from_number(1.0);
+    let key = Value::from_number(&rt, 1.0);
     let elem = obj.get_with_value(&key).unwrap();
     assert_eq!(elem.as_number(), Some(20.0));
 
-    assert!(obj.has_with_value(&key));
+    assert!(obj.has_with_value(&key).unwrap());
 
-    obj.set_with_value(&key, Value::from_number(99.0)).unwrap();
+    obj.set_with_value(&key, 99.0).unwrap();
     let updated = obj.get_with_value(&key).unwrap();
     assert_eq!(updated.as_number(), Some(99.0));
 }
@@ -723,7 +801,7 @@ fn computed_property_access() {
 fn prototype_operations() {
     let rt = Runtime::new().unwrap();
     let proto = Object::new(&rt);
-    proto.set("inherited", Value::from_number(42.0)).unwrap();
+    proto.set("inherited", 42.0).unwrap();
 
     let proto_val: Value = proto.into();
     let child = Object::create_with_prototype(&rt, &proto_val).unwrap();
@@ -742,13 +820,27 @@ fn set_prototype() {
     let rt = Runtime::new().unwrap();
     let obj = Object::new(&rt);
     let new_proto = Object::new(&rt);
-    new_proto.set("x", Value::from_number(7.0)).unwrap();
+    new_proto.set("x", 7.0).unwrap();
 
     let proto_val: Value = new_proto.into();
     obj.set_prototype(&proto_val).unwrap();
 
     let val = obj.get("x").unwrap();
     assert_eq!(val.as_number(), Some(7.0));
+}
+
+#[test]
+fn object_duplicate_shares_identity() {
+    let rt = Runtime::new().unwrap();
+    let a = Object::new(&rt);
+    let b = a.duplicate();
+    b.set("k", 1.0).unwrap();
+    assert_eq!(a.get("k").unwrap().as_number(), Some(1.0));
+    assert!(a.strict_equals(&b));
+    // Setting the same object on two keys needs no manual cloning.
+    rt.global().set("a1", &a).unwrap();
+    rt.global().set("a2", &a).unwrap();
+    assert_eq!(rt.eval("a1 === a2").unwrap().as_bool(), Some(true));
 }
 
 #[test]
@@ -767,6 +859,20 @@ fn queue_microtask() {
     let val = rt.eval("result").unwrap();
     assert_eq!(val.as_number(), Some(42.0));
 }
+
+#[test]
+fn promises_resolve_after_drain() {
+    let rt = Runtime::new().unwrap();
+    rt.eval("var out = 'pending'; Promise.resolve(7).then(v => { out = 'got ' + v })")
+        .unwrap();
+    assert_eq!(rt.eval("out").unwrap().to_rust_string().unwrap(), "pending");
+    assert!(rt.drain_microtasks().unwrap());
+    assert_eq!(rt.eval("out").unwrap().to_rust_string().unwrap(), "got 7");
+}
+
+// =============================================================================
+// Hermes-specific
+// =============================================================================
 
 #[test]
 fn unique_id_object() {
@@ -879,4 +985,72 @@ fn symbol_unique_id() {
     let sym = val.into_symbol().unwrap();
     let id = sym.unique_id();
     assert_ne!(id, 0);
+    assert_eq!(
+        sym.to_js_string().unwrap().to_rust_string().unwrap(),
+        "Symbol(test)"
+    );
+}
+
+#[test]
+fn heap_limit_turns_oom_into_an_error() {
+    let rt =
+        Runtime::with_config(RuntimeConfig::builder().max_heap_size(16 << 20).build()).unwrap();
+    let err = rt
+        .eval("var a = []; for (;;) a.push(new Array(1024).fill(1))")
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .starts_with("JavaScript exception: Out of memory: "),
+        "unexpected error: {err}"
+    );
+    // The runtime stays usable after the failed allocation.
+    rt.eval("a = null").unwrap();
+    rt.collect_garbage("after oom").unwrap();
+    assert_eq!(rt.eval("1 + 1").unwrap().as_number(), Some(2.0));
+}
+
+#[test]
+fn collect_garbage_and_heap_info() {
+    let rt = Runtime::new().unwrap();
+    rt.eval("var keep = []; for (let i = 0; i < 1000; i++) keep.push({i})")
+        .unwrap();
+    let info = rt.heap_info(false).unwrap();
+    assert!(
+        info.contains_key("hermes_allocatedBytes"),
+        "keys: {:?}",
+        info.keys().collect::<Vec<_>>()
+    );
+    let before = info["hermes_allocatedBytes"];
+    rt.eval("keep = null").unwrap();
+    rt.collect_garbage("test").unwrap();
+    let after = rt.heap_info(false).unwrap()["hermes_allocatedBytes"];
+    assert!(after < before, "before={before} after={after}");
+}
+
+#[cfg(feature = "memory-instrumentation")]
+#[test]
+fn heap_snapshot_to_file() {
+    let rt = Runtime::new().unwrap();
+    let path =
+        std::env::temp_dir().join(format!("rusty_hermes_{}.heapsnapshot", std::process::id()));
+    rt.create_heap_snapshot(path.to_str().unwrap()).unwrap();
+    assert!(std::fs::metadata(&path).unwrap().len() > 0);
+    let _ = std::fs::remove_file(path);
+}
+
+#[cfg(feature = "intl")]
+#[test]
+fn intl_is_available_with_the_feature() {
+    let rt = Runtime::new().unwrap();
+    assert_eq!(
+        rt.eval("typeof Intl").unwrap().to_rust_string().unwrap(),
+        "object"
+    );
+    assert_eq!(
+        rt.eval("new Intl.NumberFormat('en-US').format(1234.5)")
+            .unwrap()
+            .to_rust_string()
+            .unwrap(),
+        "1,234.5"
+    );
 }

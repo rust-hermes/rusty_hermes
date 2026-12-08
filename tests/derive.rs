@@ -225,6 +225,12 @@ fn trampoline_error_becomes_js_exception() {
         err_msg.contains("boom"),
         "error should contain 'boom': {err_msg}"
     );
+
+    // It is a real JS exception: catchable, and an Error instance.
+    let caught = rt
+        .eval("try { fail(); 'not thrown' } catch (e) { (e instanceof Error) + ':' + e.message }")
+        .unwrap();
+    assert_eq!(caught.to_rust_string().unwrap(), "true:boom");
 }
 
 #[hermes_op]
@@ -238,6 +244,38 @@ fn trampoline_type_error_becomes_js_exception() {
     need_num::register(&rt).unwrap();
     let result = rt.eval("need_num('hello')");
     assert!(result.is_err());
+
+    // Argument mismatches throw a TypeError that JS can catch.
+    let caught = rt
+        .eval("try { need_num('hello') } catch (e) { e instanceof TypeError && /expected number/.test(e.message) }")
+        .unwrap();
+    assert_eq!(caught.as_bool(), Some(true));
+}
+
+// -- Generic types -----------------------------------------------------------
+
+#[derive(IntoJs, FromJs, Debug, PartialEq)]
+struct Boxed<T> {
+    inner: T,
+    tag: String,
+}
+
+#[test]
+fn roundtrip_generic_struct() {
+    let rt = Runtime::new().unwrap();
+    let b = Boxed {
+        inner: vec![1.0, 2.0],
+        tag: "t".into(),
+    };
+    let val = rusty_hermes::IntoJs::into_js(b, &rt).unwrap();
+    let b2: Boxed<Vec<f64>> = rusty_hermes::FromJs::from_js(&rt, &val).unwrap();
+    assert_eq!(
+        b2,
+        Boxed {
+            inner: vec![1.0, 2.0],
+            tag: "t".into()
+        }
+    );
 }
 
 // -- Small integer types -----------------------------------------------------

@@ -1,0 +1,5 @@
+error: #[hermes_op] functions cannot be generic
+ --> tests/ui/op_generic.rs:4:9
+  |
+4 | fn ident<T>(a: f64) -> f64 {
+  |         ^^^
