@@ -1,4 +1,3 @@
-# From: https://www.reddit.com/r/rust/comments/195ao81/comment/khm4xqa/
 name: Build docs
 on:
   push:
@@ -7,21 +6,25 @@ env:
   CARGO_TERM_COLOR: always
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
         with:
           submodules: true
-      - name: Install Ninja
-        uses: seanmiddleditch/gha-setup-ninja@master
-      - name: Build
-        run: cargo build --verbose
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build libicu-dev zip libreadline-dev
+      - name: Hermes submodule revision
+        id: hermes
+        run: echo "rev=$(git -C libhermes-sys/hermes rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: target/debug/build/libhermes-sys-*/out
+          key: hermes-ubuntu-24.04-${{ steps.hermes.outputs.rev }}-${{ hashFiles('libhermes-sys/build.rs') }}
       - name: Build Docs
         run: cargo doc --no-deps
       - name: Add redirect
         run: echo '<meta http-equiv="refresh" content="0;url=rusty_hermes/index.html">' > target/doc/index.html
       - name: Remove lock file
-        run: rm target/doc/.lock
+        run: rm -f target/doc/.lock
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v4
         with:
@@ -35,7 +38,7 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Deploy to GitHub Pages
         id: deployment

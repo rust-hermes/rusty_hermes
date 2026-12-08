@@ -8,14 +8,51 @@ env:
   CARGO_TERM_COLOR: always
 jobs:
   test:
-    runs-on: ubuntu-latest
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
         with:
           submodules: true
-      - name: Install Ninja
-        uses: seanmiddleditch/gha-setup-ninja@master
+      - name: Install build dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build libicu-dev zip libreadline-dev
+      - name: Install build dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: brew install cmake ninja
+      - name: Hermes submodule revision
+        id: hermes
+        run: echo "rev=$(git -C libhermes-sys/hermes rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Cache the Hermes engine build
+        uses: actions/cache@v4
+        with:
+          path: target/debug/build/libhermes-sys-*/out
+          key: hermes-${{ matrix.os }}-${{ steps.hermes.outputs.rev }}-${{ hashFiles('libhermes-sys/build.rs') }}
       - name: Build
-        run: cargo build --verbose
+        run: cargo build --workspace --all-targets --verbose
       - name: Run tests
-        run: cargo test --verbose
+        run: cargo test --workspace --verbose
+      - name: Downstream crate smoke test
+        # Share the target dir so the Hermes build is reused.
+        run: CARGO_TARGET_DIR=target cargo run --manifest-path ci/downstream/Cargo.toml
+
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build libicu-dev zip libreadline-dev
+      - name: Hermes submodule revision
+        id: hermes
+        run: echo "rev=$(git -C libhermes-sys/hermes rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: target/debug/build/libhermes-sys-*/out
+          key: hermes-ubuntu-24.04-${{ steps.hermes.outputs.rev }}-${{ hashFiles('libhermes-sys/build.rs') }}
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
