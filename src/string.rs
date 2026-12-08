@@ -1,46 +1,44 @@
-use std::marker::PhantomData;
+use std::ffi::c_void;
+use std::mem::ManuallyDrop;
 
 use libhermes_sys::*;
 
-use crate::Runtime;
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, check_error};
 use crate::value::Value;
+use crate::{Runtime, expect_handle};
 
-/// Read a JS string pointer value into a Rust `String`.
-///
-/// Calls `hermes__String__ToUtf8` twice: once for the byte length, once to
-/// fill the buffer. Returns `Err` if the bytes are not valid UTF-8.
-pub(crate) fn pv_to_rust_string(rt: *mut HermesRt, pv: *const std::ffi::c_void) -> Result<String> {
-    let needed = unsafe { hermes__String__ToUtf8(rt, pv, std::ptr::null_mut(), 0) };
-    if needed == 0 {
-        return Ok(String::new());
+/// Read a JS string pointer value into a Rust `String` in a single pass.
+pub(crate) fn pv_to_rust_string(rt: *mut HermesRt, pv: *const c_void) -> Result<String> {
+    let mut len = 0usize;
+    let ptr = unsafe { hermes__String__ToUtf8Alloc(rt, pv, &mut len) };
+    if ptr.is_null() {
+        check_error(rt)?;
+        return Err(Error::RuntimeError("string conversion failed".into()));
     }
-    let mut buf = vec![0u8; needed];
-    unsafe {
-        hermes__String__ToUtf8(rt, pv, buf.as_mut_ptr() as *mut i8, buf.len());
-    }
-    String::from_utf8(buf).map_err(|e| Error::RuntimeError(e.to_string()))
+    let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) }.to_vec();
+    unsafe { hermes__Free(ptr.cast()) };
+    String::from_utf8(bytes).map_err(|e| Error::RuntimeError(e.to_string()))
 }
 
 /// Read a JS string pointer value into a Rust `String`, using lossy
-/// conversion for invalid UTF-8.
-pub(crate) fn pv_to_rust_string_lossy(rt: *mut HermesRt, pv: *const std::ffi::c_void) -> String {
-    let needed = unsafe { hermes__String__ToUtf8(rt, pv, std::ptr::null_mut(), 0) };
-    if needed == 0 {
+/// conversion for invalid UTF-8 and swallowing engine errors.
+pub(crate) fn pv_to_rust_string_lossy(rt: *mut HermesRt, pv: *const c_void) -> String {
+    let mut len = 0usize;
+    let ptr = unsafe { hermes__String__ToUtf8Alloc(rt, pv, &mut len) };
+    if ptr.is_null() {
+        unsafe { crate::error::discard_pending_error(rt) };
         return String::new();
     }
-    let mut buf = vec![0u8; needed];
-    unsafe {
-        hermes__String__ToUtf8(rt, pv, buf.as_mut_ptr() as *mut i8, buf.len());
-    }
-    String::from_utf8_lossy(&buf).into_owned()
+    let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) };
+    let s = String::from_utf8_lossy(bytes).into_owned();
+    unsafe { hermes__Free(ptr.cast()) };
+    s
 }
 
 /// A JavaScript string handle.
 pub struct JsString<'rt> {
-    pub(crate) pv: *mut std::ffi::c_void,
-    pub(crate) rt: *mut HermesRt,
-    pub(crate) _marker: PhantomData<&'rt ()>,
+    pub(crate) pv: *mut c_void,
+    pub(crate) rt: &'rt Runtime,
 }
 
 impl<'rt> JsString<'rt> {
@@ -48,48 +46,66 @@ impl<'rt> JsString<'rt> {
     pub fn new(rt: &'rt Runtime, s: &str) -> Self {
         let pv = unsafe { hermes__String__CreateFromUtf8(rt.raw, s.as_ptr(), s.len()) };
         JsString {
-            pv,
-            rt: rt.raw,
-            _marker: PhantomData,
+            pv: expect_handle(rt, pv, "JsString::new"),
+            rt,
         }
     }
 
     /// Create a JS string from an ASCII `&str`.
     ///
-    /// Slightly more efficient than [`new`](Self::new) when the input is known
-    /// to be pure ASCII.
-    pub fn from_ascii(rt: &'rt Runtime, s: &str) -> Self {
-        let pv =
-            unsafe { hermes__String__CreateFromAscii(rt.raw, s.as_ptr() as *const i8, s.len()) };
+    /// Slightly more efficient than [`new`](Self::new). Fails if the input is
+    /// not pure ASCII.
+    pub fn from_ascii(rt: &'rt Runtime, s: &str) -> Result<Self> {
+        if !s.is_ascii() {
+            return Err(Error::TypeError {
+                expected: "ASCII string",
+                got: "non-ASCII string",
+            });
+        }
+        let pv = unsafe { hermes__String__CreateFromAscii(rt.raw, s.as_ptr().cast(), s.len()) };
+        Ok(JsString {
+            pv: crate::handle_result(rt, pv, "JsString::from_ascii")?,
+            rt,
+        })
+    }
+
+    /// The runtime this string belongs to.
+    pub fn runtime(&self) -> &'rt Runtime {
+        self.rt
+    }
+
+    /// Create a second handle to the same string.
+    pub fn duplicate(&self) -> JsString<'rt> {
         JsString {
-            pv,
-            rt: rt.raw,
-            _marker: PhantomData,
+            pv: crate::value::clone_pv(self.rt, HermesValueKind_String, self.pv),
+            rt: self.rt,
         }
     }
 
     /// Extract the contents as a Rust `String`.
     pub fn to_rust_string(&self) -> Result<String> {
-        pv_to_rust_string(self.rt, self.pv)
+        pv_to_rust_string(self.rt.raw, self.pv)
     }
 
     /// Length in UTF-16 code units, the same as JS `str.length`. This is not
     /// the UTF-8 byte length.
     pub fn length(&self) -> Result<usize> {
         let mut len = 0;
-        if !unsafe { hermes__String__Length(self.rt, self.pv, &mut len) } {
-            crate::error::check_error(self.rt)?;
+        if !unsafe { hermes__String__Length(self.rt.raw, self.pv, &mut len) } {
+            check_error(self.rt.raw)?;
         }
         Ok(len)
     }
 
+    /// JS `===`. Strings from different runtimes are never equal.
     pub fn strict_equals(&self, other: &JsString<'rt>) -> bool {
-        unsafe { hermes__String__StrictEquals(self.rt, self.pv, other.pv) }
+        std::ptr::eq(self.rt.raw, other.rt.raw)
+            && unsafe { hermes__String__StrictEquals(self.rt.raw, self.pv, other.pv) }
     }
 
     /// Get the unique ID for this string (Hermes-specific).
     pub fn unique_id(&self) -> u64 {
-        unsafe { hermes__String__GetUniqueID(self.rt, self.pv) }
+        unsafe { hermes__String__GetUniqueID(self.rt.raw, self.pv) }
     }
 }
 
@@ -103,14 +119,13 @@ impl Drop for JsString<'_> {
 
 impl<'rt> From<JsString<'rt>> for Value<'rt> {
     fn from(s: JsString<'rt>) -> Value<'rt> {
-        let s = std::mem::ManuallyDrop::new(s);
+        let s = ManuallyDrop::new(s);
         Value {
             raw: HermesValue {
                 kind: HermesValueKind_String,
                 data: HermesValueData { pointer: s.pv },
             },
             rt: s.rt,
-            _marker: PhantomData,
         }
     }
 }

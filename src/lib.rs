@@ -5,7 +5,9 @@
 //! Built on top of [`libhermes_sys`] (flat C FFI), this crate provides
 //! ergonomic Rust types with lifetime-based safety: all JS values carry a
 //! `'rt` lifetime tied to their [`Runtime`], preventing use-after-free at
-//! compile time.
+//! compile time. Every handle also records which runtime it belongs to, so
+//! mixing values between runtimes is reported as an error instead of
+//! corrupting the engine.
 //!
 //! # Quick start
 //!
@@ -21,6 +23,23 @@
 //! let result = rt.eval("add(10, 20)").unwrap();
 //! assert_eq!(result.as_number(), Some(30.0));
 //! ```
+//!
+//! # Errors
+//!
+//! Errors returned from host functions (including `#[hermes_op]` functions)
+//! are thrown into JavaScript as real exceptions, so `try`/`catch` and
+//! promise rejection work as expected. Errors thrown by JavaScript surface as
+//! [`Error::JsException`] with the message, class name and stack; the thrown
+//! value itself can be retrieved with [`Runtime::take_last_exception`].
+//!
+//! # Memory
+//!
+//! Each [`Runtime::eval`] compiles a new module. Hermes only collects those
+//! during a JavaScript-heap GC, so an eval-per-request loop grows memory
+//! until one happens. Prefer [`Runtime::prepare_javascript`] for code that
+//! runs repeatedly, cap the heap with
+//! [`RuntimeConfigBuilder::max_heap_size`], and use
+//! [`Runtime::collect_garbage`] when you need to reclaim memory promptly.
 
 mod array;
 mod array_buffer;
@@ -32,7 +51,6 @@ mod function;
 mod object;
 mod prepared_js;
 mod propnameid;
-mod scope;
 mod string;
 mod symbol;
 mod typed_array;
@@ -45,12 +63,11 @@ pub use bigint::BigInt;
 pub use convert::{FromJs, IntoJs};
 pub use error::{Error, JsErrorKind, Result};
 pub use event_loop::{EventLoopControl, Task};
-pub use function::Function;
-pub use object::Object;
+pub use function::{Function, HostFn};
+pub use object::{HostObject, Object};
 pub use prepared_js::PreparedJavaScript;
 pub use propnameid::PropNameId;
 pub use rusty_hermes_macros::{FromJs, IntoJs, hermes_op};
-pub use scope::Scope;
 pub use string::JsString;
 pub use symbol::Symbol;
 pub use typed_array::{TypedArray, Uint8Array};
@@ -59,33 +76,35 @@ pub use weak_object::WeakObject;
 // Re-exported so users don't need libhermes_sys directly.
 pub use libhermes_sys::HermesFatalHandler;
 pub use libhermes_sys::HermesNativeStateFinalizer;
-pub use libhermes_sys::HermesRuntimeConfig;
 pub use libhermes_sys::{
     HermesHostObjectFinalizer, HermesHostObjectGetCallback,
     HermesHostObjectGetPropertyNamesCallback, HermesHostObjectSetCallback,
 };
 
+use std::collections::HashMap;
+use std::ffi::c_void;
 use std::marker::PhantomData;
 
 use libhermes_sys::*;
 
+use crate::error::check_error;
+
 // =============================================================================
-// Internals used by #[hermes_op] generated code — not part of public API.
+// Internals used by generated code — not part of the public API.
 // =============================================================================
 
 #[doc(hidden)]
 pub mod __private {
+    use std::any::Any;
+
     pub use libhermes_sys::{
         HermesHostFunctionCallback, HermesRt, HermesValue, HermesValueData,
-        HermesValueKind_Undefined, hermes__Function__CreateFromHostFunction,
-        hermes__Function__Release, hermes__Object__Release, hermes__Object__SetProperty__String,
-        hermes__PropNameID__ForUtf8, hermes__PropNameID__Release, hermes__Runtime__Global,
-        hermes__Runtime__HasPendingError, hermes__Runtime__SetPendingErrorMessage,
-        hermes__String__CreateFromUtf8, hermes__String__Release,
+        HermesValueKind_Undefined,
     };
 
     pub use crate::error::Error;
     pub use crate::function::{FromJsArg, IntoJsRet};
+    use crate::{Function, Result, Runtime};
 
     /// Return an undefined `HermesValue` (used as default for missing args).
     pub fn undefined_value() -> HermesValue {
@@ -95,68 +114,151 @@ pub mod __private {
         }
     }
 
-    /// Set a pending error message on the runtime and return an undefined
-    /// HermesValue. Used by generated trampolines to propagate Rust errors
-    /// as JS exceptions.
-    pub unsafe fn set_error_and_return_undefined(rt: *mut HermesRt, err: &Error) -> HermesValue {
-        unsafe {
-            let msg = err.to_string();
-            hermes__Runtime__SetPendingErrorMessage(rt, msg.as_ptr(), msg.len());
-            undefined_value()
+    /// Borrow the argument array passed to a host function callback.
+    ///
+    /// # Safety
+    /// `args` must point to `argc` valid values for the lifetime `'a`.
+    pub unsafe fn borrow_args<'a>(args: *const HermesValue, argc: usize) -> &'a [HermesValue] {
+        if argc == 0 || args.is_null() {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(args, argc) }
         }
     }
 
-    /// No-op finalizer for host functions that don't capture state.
-    pub unsafe extern "C" fn noop_finalizer(_: *mut std::ffi::c_void) {}
+    /// Record `err` as the pending exception on the runtime and return
+    /// undefined. The binding throws it into JavaScript when the callback
+    /// returns.
+    ///
+    /// # Safety
+    /// `rt` must be the runtime the callback was invoked on.
+    pub unsafe fn throw_error(rt: *mut HermesRt, err: &Error) -> HermesValue {
+        crate::throw_error_raw(rt, err);
+        undefined_value()
+    }
+
+    /// Convert a caught panic payload into a pending JS error.
+    ///
+    /// # Safety
+    /// `rt` must be the runtime the callback was invoked on.
+    pub unsafe fn throw_panic(rt: *mut HermesRt, payload: Box<dyn Any + Send>) -> HermesValue {
+        let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = payload.downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "unknown panic".to_string()
+        };
+        let err = Error::RuntimeError(format!("panic in host function: {msg}"));
+        unsafe { throw_error(rt, &err) }
+    }
+
+    /// Create a host function from a raw callback (used by `#[hermes_op]`).
+    pub fn create_op<'a>(
+        rt: &'a Runtime,
+        name: &str,
+        param_count: u32,
+        callback: HermesHostFunctionCallback,
+    ) -> Result<Function<'a>> {
+        unsafe {
+            Function::from_raw_callback(rt, name, param_count, callback, std::ptr::null_mut(), None)
+        }
+    }
+}
+
+/// Record `err` as the pending exception on `rt` (as a JS error object of the
+/// matching class when possible, otherwise as a message).
+pub(crate) fn throw_error_raw(rt: *mut HermesRt, err: &Error) {
+    let (kind, message) = err.js_class_and_message();
+    let rt_ref = unsafe { Runtime::borrow_raw(rt) };
+    match rt_ref.create_error(kind, &message) {
+        Ok(obj) => {
+            let mut raw = Value::from(obj).into_raw();
+            unsafe { hermes__Runtime__SetPendingErrorValue(rt, &mut raw) };
+        }
+        Err(_) => unsafe {
+            error::discard_pending_error(rt);
+            hermes__Runtime__SetPendingErrorMessage(rt, message.as_ptr(), message.len());
+        },
+    }
+}
+
+/// Turn a null handle into a panic carrying the engine's error. Used for
+/// operations that can only fail on out-of-memory.
+pub(crate) fn expect_handle(rt: &Runtime, pv: *mut c_void, what: &str) -> *mut c_void {
+    if pv.is_null() {
+        let err = match check_error(rt.raw) {
+            Err(e) => e.to_string(),
+            Ok(()) => "unknown error".to_string(),
+        };
+        panic!("rusty_hermes: {what} failed: {err}");
+    }
+    pv
+}
+
+/// Turn a null handle into the pending error.
+pub(crate) fn handle_result(rt: &Runtime, pv: *mut c_void, what: &str) -> Result<*mut c_void> {
+    if pv.is_null() {
+        return Err(match check_error(rt.raw) {
+            Err(e) => e,
+            Ok(()) => Error::RuntimeError(format!("{what} failed")),
+        });
+    }
+    Ok(pv)
+}
+
+/// Fail if two runtimes are not the same engine instance.
+pub(crate) fn same_runtime(a: &Runtime, b: &Runtime) -> Result<()> {
+    if std::ptr::eq(a.raw, b.raw) {
+        Ok(())
+    } else {
+        Err(Error::RuntimeError(
+            "value belongs to a different runtime".into(),
+        ))
+    }
 }
 
 /// Configuration options for creating a Hermes runtime.
 ///
-/// Use the builder pattern to customize the runtime:
+/// Use the builder pattern to customize the runtime. Defaults are read from
+/// the engine, so [`RuntimeConfig::default`] matches [`Runtime::new`].
 ///
 /// ```rust,no_run
 /// use rusty_hermes::{Runtime, RuntimeConfig};
 ///
 /// let config = RuntimeConfig::builder()
 ///     .enable_eval(false)
-///     .intl(false)
+///     .max_heap_size(64 << 20)
 ///     .build();
 /// let rt = Runtime::with_config(config).unwrap();
 /// ```
 pub struct RuntimeConfig {
     raw: HermesRuntimeConfig,
+    gc_name: Option<String>,
 }
 
 impl RuntimeConfig {
-    /// Create a builder with Hermes defaults.
+    /// Create a builder with the engine's defaults.
     pub fn builder() -> RuntimeConfigBuilder {
+        let mut raw = std::mem::MaybeUninit::<HermesRuntimeConfig>::uninit();
+        unsafe { hermes__RuntimeConfig__Default(raw.as_mut_ptr()) };
         RuntimeConfigBuilder {
-            raw: HermesRuntimeConfig {
-                enable_eval: true,
-                es6_proxy: true,
-                intl: true,
-                microtask_queue: true,
-                enable_generator: true,
-                enable_block_scoping: false,
-                enable_hermes_internal: true,
-                enable_hermes_internal_test_methods: false,
-                max_num_registers: 128 * 1024,
-                enable_jit: false,
-                force_jit: false,
-                jit_threshold: 1 << 5,
-                jit_memory_limit: 32 << 20,
-                enable_async_generators: false,
-                bytecode_warmup_percent: 0,
-                randomize_memory_layout: false,
-                idle_time_gc: false,
-            },
+            raw: unsafe { raw.assume_init() },
+            gc_name: None,
         }
+    }
+}
+
+impl Default for RuntimeConfig {
+    fn default() -> Self {
+        Self::builder().build()
     }
 }
 
 /// Builder for [`RuntimeConfig`].
 pub struct RuntimeConfigBuilder {
     raw: HermesRuntimeConfig,
+    gc_name: Option<String>,
 }
 
 impl RuntimeConfigBuilder {
@@ -173,6 +275,10 @@ impl RuntimeConfigBuilder {
     }
 
     /// Enable ECMA-402 Intl APIs. Default: `true`.
+    ///
+    /// Only effective when the engine was built with Intl support (the
+    /// `intl` cargo feature, Apple platforms only); otherwise no `Intl`
+    /// object exists regardless of this flag.
     pub fn intl(mut self, v: bool) -> Self {
         self.raw.intl = v;
         self
@@ -191,7 +297,7 @@ impl RuntimeConfigBuilder {
         self
     }
 
-    /// Enable block scoping (`let`/`const`). Default: `false`.
+    /// Enable ES6 block scoping semantics. Default: `false`.
     pub fn enable_block_scoping(mut self, v: bool) -> Self {
         self.raw.enable_block_scoping = v;
         self
@@ -265,9 +371,37 @@ impl RuntimeConfigBuilder {
         self
     }
 
+    /// Initial JS heap size in bytes. Default: the engine default (32 MiB).
+    pub fn init_heap_size(mut self, bytes: usize) -> Self {
+        self.raw.gc_init_heap_size = bytes;
+        self
+    }
+
+    /// Maximum JS heap size in bytes. Allocation beyond it fails with an
+    /// out-of-memory error. Default: the engine default (3 GiB).
+    pub fn max_heap_size(mut self, bytes: usize) -> Self {
+        self.raw.gc_max_heap_size = bytes;
+        self
+    }
+
+    /// A name for the GC, used in heap snapshots and stats.
+    pub fn gc_name(mut self, name: &str) -> Self {
+        self.gc_name = Some(name.to_string());
+        self
+    }
+
+    /// Record GC statistics (see [`Runtime::heap_info`]). Default: `false`.
+    pub fn record_gc_stats(mut self, v: bool) -> Self {
+        self.raw.gc_should_record_stats = v;
+        self
+    }
+
     /// Build the configuration.
     pub fn build(self) -> RuntimeConfig {
-        RuntimeConfig { raw: self.raw }
+        RuntimeConfig {
+            raw: self.raw,
+            gc_name: self.gc_name,
+        }
     }
 }
 
@@ -276,16 +410,15 @@ impl RuntimeConfigBuilder {
 /// Owns the underlying engine instance. All JS values produced by this runtime
 /// borrow it via the `'rt` lifetime, ensuring they cannot outlive it.
 ///
-/// **Not `Send` or `Sync`** — Hermes is single-threaded.
+/// **Not `Send` or `Sync`** — Hermes is single-threaded. To interrupt a script
+/// from another thread, use an [`InterruptHandle`].
 pub struct Runtime {
     pub(crate) raw: *mut HermesRt,
     _not_send_sync: PhantomData<*mut ()>,
 }
 
 impl Runtime {
-    /// Create a new Hermes runtime with default configuration.
-    pub fn new() -> Result<Self> {
-        let raw = unsafe { hermes__Runtime__New() };
+    fn from_raw_owned(raw: *mut HermesRt) -> Result<Self> {
         if raw.is_null() {
             return Err(Error::RuntimeError(
                 "failed to create Hermes runtime".into(),
@@ -295,99 +428,69 @@ impl Runtime {
             raw,
             _not_send_sync: PhantomData,
         })
+    }
+
+    /// Create a new Hermes runtime with default configuration.
+    pub fn new() -> Result<Self> {
+        Self::from_raw_owned(unsafe { hermes__Runtime__New() })
     }
 
     /// Create a new Hermes runtime with custom configuration.
     pub fn with_config(config: RuntimeConfig) -> Result<Self> {
-        let raw = unsafe { hermes__Runtime__NewWithConfig(&config.raw) };
-        if raw.is_null() {
-            return Err(Error::RuntimeError(
-                "failed to create Hermes runtime".into(),
-            ));
+        let mut raw = config.raw;
+        if let Some(name) = &config.gc_name {
+            raw.gc_name = name.as_ptr().cast();
+            raw.gc_name_len = name.len();
         }
-        Ok(Runtime {
-            raw,
-            _not_send_sync: PhantomData,
-        })
+        Self::from_raw_owned(unsafe { hermes__Runtime__NewWithConfig(&raw) })
+    }
+
+    /// The underlying FFI handle.
+    pub fn as_raw(&self) -> *mut HermesRt {
+        self.raw
     }
 
     /// Evaluate a JavaScript string. Source URL defaults to `"<eval>"`.
     pub fn eval(&self, code: &str) -> Result<Value<'_>> {
-        self.eval_with_url(code, "<eval>")
+        self.eval_bytes(code.as_bytes(), "<eval>")
     }
 
     /// Evaluate a JavaScript string with a custom source URL (for stack traces).
     pub fn eval_with_url(&self, code: &str, url: &str) -> Result<Value<'_>> {
+        self.eval_bytes(code.as_bytes(), url)
+    }
+
+    /// Evaluate JavaScript source or Hermes bytecode from raw bytes.
+    ///
+    /// Hermes detects bytecode automatically (see
+    /// [`is_hermes_bytecode`](Self::is_hermes_bytecode)).
+    pub fn eval_bytes(&self, code: &[u8], url: &str) -> Result<Value<'_>> {
         let raw = unsafe {
             hermes__Runtime__EvaluateJavaScript(
                 self.raw,
                 code.as_ptr(),
                 code.len(),
-                url.as_ptr() as *const i8,
+                url.as_ptr().cast(),
                 url.len(),
             )
         };
-        error::check_error(self.raw)?;
-        Ok(unsafe { Value::from_raw(self.raw, raw) })
+        check_error(self.raw)?;
+        Ok(unsafe { Value::from_raw(self, raw) })
     }
 
     /// Get the global object.
     pub fn global(&self) -> Object<'_> {
         let pv = unsafe { hermes__Runtime__Global(self.raw) };
         Object {
-            pv,
-            rt: self.raw,
-            _marker: PhantomData,
+            pv: expect_handle(self, pv, "global object"),
+            rt: self,
         }
-    }
-
-    /// Register a `#[hermes_op]` host function on the global object.
-    ///
-    /// This is called by generated `register()` methods — not intended for
-    /// direct use.
-    #[doc(hidden)]
-    pub fn __register_op(
-        &self,
-        name: &str,
-        param_count: u32,
-        callback: __private::HermesHostFunctionCallback,
-    ) -> Result<()> {
-        let name_pv = unsafe { hermes__PropNameID__ForUtf8(self.raw, name.as_ptr(), name.len()) };
-        let func_pv = unsafe {
-            hermes__Function__CreateFromHostFunction(
-                self.raw,
-                name_pv,
-                param_count,
-                callback,
-                std::ptr::null_mut(),
-                __private::noop_finalizer,
-            )
-        };
-        unsafe { hermes__PropNameID__Release(name_pv) };
-        error::check_error(self.raw)?;
-
-        // Set on global object.
-        let global_pv = unsafe { hermes__Runtime__Global(self.raw) };
-        let key_pv = unsafe { hermes__String__CreateFromUtf8(self.raw, name.as_ptr(), name.len()) };
-        let val = HermesValue {
-            kind: HermesValueKind_Object,
-            data: HermesValueData { pointer: func_pv },
-        };
-        unsafe {
-            hermes__Object__SetProperty__String(self.raw, global_pv, key_pv, &val);
-            hermes__String__Release(key_pv);
-            hermes__Object__Release(global_pv);
-            hermes__Function__Release(func_pv);
-        }
-        Ok(())
     }
 
     /// Drain the microtask queue. Returns `true` if fully drained.
     pub fn drain_microtasks(&self) -> Result<bool> {
         let rc = unsafe { hermes__Runtime__DrainMicrotasks(self.raw, -1) };
-        if rc < 0 {
-            error::check_error(self.raw)?;
-        }
+        check_error(self.raw)?;
         Ok(rc == 1)
     }
 
@@ -396,8 +499,8 @@ impl Runtime {
         let raw = unsafe {
             hermes__Runtime__CreateValueFromJsonUtf8(self.raw, json.as_ptr(), json.len())
         };
-        error::check_error(self.raw)?;
-        Ok(unsafe { Value::from_raw(self.raw, raw) })
+        check_error(self.raw)?;
+        Ok(unsafe { Value::from_raw(self, raw) })
     }
 
     /// Evaluate JavaScript with an associated source map.
@@ -414,12 +517,12 @@ impl Runtime {
                 code.len(),
                 source_map.as_ptr(),
                 source_map.len(),
-                url.as_ptr() as *const i8,
+                url.as_ptr().cast(),
                 url.len(),
             )
         };
-        error::check_error(self.raw)?;
-        Ok(unsafe { Value::from_raw(self.raw, raw) })
+        check_error(self.raw)?;
+        Ok(unsafe { Value::from_raw(self, raw) })
     }
 
     /// Pre-compile JavaScript for later evaluation.
@@ -429,11 +532,11 @@ impl Runtime {
                 self.raw,
                 code.as_ptr(),
                 code.len(),
-                url.as_ptr() as *const i8,
+                url.as_ptr().cast(),
                 url.len(),
             )
         };
-        error::check_error(self.raw)?;
+        check_error(self.raw)?;
         if raw.is_null() {
             return Err(Error::RuntimeError("failed to prepare JavaScript".into()));
         }
@@ -443,18 +546,22 @@ impl Runtime {
     /// Evaluate a previously prepared script.
     pub fn evaluate_prepared_javascript(&self, prepared: &PreparedJavaScript) -> Result<Value<'_>> {
         let raw = unsafe { hermes__Runtime__EvaluatePreparedJavaScript(self.raw, prepared.raw) };
-        error::check_error(self.raw)?;
-        Ok(unsafe { Value::from_raw(self.raw, raw) })
+        check_error(self.raw)?;
+        Ok(unsafe { Value::from_raw(self, raw) })
     }
 
     /// Get a description of this runtime (e.g. "HermesRuntime").
     pub fn description(&self) -> String {
-        let mut buf = vec![0u8; 256];
-        let len = unsafe {
-            hermes__Runtime__Description(self.raw, buf.as_mut_ptr() as *mut i8, buf.len())
-        };
-        buf.truncate(len);
-        String::from_utf8_lossy(&buf).into_owned()
+        let mut len = 0usize;
+        let ptr = unsafe { hermes__Runtime__DescriptionAlloc(self.raw, &mut len) };
+        if ptr.is_null() {
+            unsafe { error::discard_pending_error(self.raw) };
+            return String::new();
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) };
+        let s = String::from_utf8_lossy(bytes).into_owned();
+        unsafe { hermes__Free(ptr.cast()) };
+        s
     }
 
     /// Check if this runtime supports debugging/inspection.
@@ -466,23 +573,36 @@ impl Runtime {
     /// the runtime will throw a timeout error.
     pub fn watch_time_limit(&self, timeout_ms: u32) {
         unsafe { hermes__Runtime__WatchTimeLimit(self.raw, timeout_ms) }
+        unsafe { error::discard_pending_error(self.raw) };
     }
 
     /// Remove the execution time limit.
     pub fn unwatch_time_limit(&self) {
         unsafe { hermes__Runtime__UnwatchTimeLimit(self.raw) }
+        unsafe { error::discard_pending_error(self.raw) };
     }
 
-    /// Trigger a timeout asynchronously (from another thread).
+    /// Create a thread-safe handle that can interrupt JavaScript running on
+    /// this runtime from another thread.
+    pub fn interrupt_handle(&self) -> InterruptHandle {
+        InterruptHandle {
+            raw: unsafe { hermes__Runtime__CreateInterruptHandle(self.raw) },
+        }
+    }
+
+    /// Trigger a timeout from the current thread. Prefer
+    /// [`interrupt_handle`](Self::interrupt_handle) to interrupt from another
+    /// thread, since `Runtime` cannot be shared across threads.
     pub fn async_trigger_timeout(&self) {
         unsafe { hermes__Runtime__AsyncTriggerTimeout(self.raw) }
     }
 
     /// Queue a microtask (function) for later execution via [`drain_microtasks`](Self::drain_microtasks).
     pub fn queue_microtask(&self, func: &Function<'_>) -> Result<()> {
+        same_runtime(self, func.rt)?;
         let ok = unsafe { hermes__Runtime__QueueMicrotask(self.raw, func.pv) };
         if !ok {
-            return error::check_error(self.raw).map(|_| ());
+            check_error(self.raw)?;
         }
         Ok(())
     }
@@ -490,20 +610,23 @@ impl Runtime {
     /// Register this runtime for sampling profiler data collection.
     pub fn register_for_profiling(&self) {
         unsafe { hermes__Runtime__RegisterForProfiling(self.raw) }
+        unsafe { error::discard_pending_error(self.raw) };
     }
 
     /// Unregister this runtime from sampling profiler data collection.
     pub fn unregister_for_profiling(&self) {
         unsafe { hermes__Runtime__UnregisterForProfiling(self.raw) }
+        unsafe { error::discard_pending_error(self.raw) };
     }
 
     /// Load a bytecode segment (for split bundles).
     pub fn load_segment(&self, data: &[u8], context: &Value<'_>) -> Result<()> {
+        same_runtime(self, context.rt)?;
         let ok = unsafe {
             hermes__Runtime__LoadSegment(self.raw, data.as_ptr(), data.len(), &context.raw)
         };
         if !ok {
-            return error::check_error(self.raw).map(|_| ());
+            check_error(self.raw)?;
         }
         Ok(())
     }
@@ -512,18 +635,97 @@ impl Runtime {
     pub fn create_error(&self, kind: JsErrorKind, message: &str) -> Result<Object<'_>> {
         let msg = JsString::new(self, message);
         let pv = unsafe { hermes__Runtime__CreateError(self.raw, kind.to_raw(), msg.pv) };
-        error::check_error(self.raw)?;
         Ok(Object {
-            pv,
-            rt: self.raw,
-            _marker: PhantomData,
+            pv: handle_result(self, pv, "create_error")?,
+            rt: self,
         })
     }
 
     /// Reset the timezone cache (e.g. after system timezone change).
     pub fn reset_timezone_cache(&self) {
         unsafe { hermes__Runtime__ResetTimezoneCache(self.raw) }
+        unsafe { error::discard_pending_error(self.raw) };
     }
+
+    // -- exceptions -------------------------------------------------------------
+
+    /// Take the value most recently thrown by JavaScript (the one behind the
+    /// last [`Error::JsException`]), if it has not been taken yet.
+    pub fn take_last_exception(&self) -> Option<Value<'_>> {
+        let mut raw = HermesValue {
+            kind: HermesValueKind_Undefined,
+            data: HermesValueData { number: 0.0 },
+        };
+        if unsafe { hermes__Runtime__TakeLastException(self.raw, &mut raw) } {
+            Some(unsafe { Value::from_raw(self, raw) })
+        } else {
+            None
+        }
+    }
+
+    /// Borrow a copy of the value most recently thrown by JavaScript, leaving
+    /// it in place.
+    pub fn last_exception(&self) -> Option<Value<'_>> {
+        let value = self.take_last_exception()?;
+        let copy = value.duplicate();
+        let mut raw = value.into_raw();
+        unsafe { hermes__Runtime__SetLastException(self.raw, &mut raw) };
+        Some(copy)
+    }
+
+    // -- GC -----------------------------------------------------------------------
+
+    /// Run a full garbage collection. `cause` is recorded in GC stats.
+    pub fn collect_garbage(&self, cause: &str) -> Result<()> {
+        let ok = unsafe {
+            hermes__Runtime__CollectGarbage(self.raw, cause.as_ptr().cast(), cause.len())
+        };
+        if !ok {
+            check_error(self.raw)?;
+        }
+        Ok(())
+    }
+
+    /// Heap statistics such as `hermes_allocatedBytes` and `hermes_heapSize`.
+    /// `include_expensive` adds statistics that require a heap walk.
+    pub fn heap_info(&self, include_expensive: bool) -> Result<HashMap<String, i64>> {
+        unsafe extern "C" fn collect(
+            key: *const std::os::raw::c_char,
+            key_len: usize,
+            value: i64,
+            user_data: *mut c_void,
+        ) {
+            let map = unsafe { &mut *(user_data as *mut HashMap<String, i64>) };
+            let bytes = unsafe { std::slice::from_raw_parts(key.cast::<u8>(), key_len) };
+            map.insert(String::from_utf8_lossy(bytes).into_owned(), value);
+        }
+        let mut map = HashMap::new();
+        let ok = unsafe {
+            hermes__Runtime__GetHeapInfo(
+                self.raw,
+                include_expensive,
+                collect,
+                &mut map as *mut HashMap<String, i64> as *mut c_void,
+            )
+        };
+        if !ok {
+            check_error(self.raw)?;
+        }
+        Ok(map)
+    }
+
+    /// Write a heap snapshot (Chrome `.heapsnapshot` format) to `path`.
+    pub fn create_heap_snapshot(&self, path: &str) -> Result<()> {
+        let ok = unsafe {
+            hermes__Runtime__CreateSnapshotToFile(self.raw, path.as_ptr().cast(), path.len())
+        };
+        if !ok {
+            check_error(self.raw)?;
+        }
+        Ok(())
+    }
+
+    // -- static helpers -----------------------------------------------------------
 
     /// Check if bytecode is valid Hermes bytecode.
     pub fn is_hermes_bytecode(data: &[u8]) -> bool {
@@ -556,9 +758,11 @@ impl Runtime {
     }
 
     /// Dump the sampled profiler trace to a file.
-    pub fn dump_sampled_trace_to_file(filename: &str) {
-        let c_str = std::ffi::CString::new(filename).expect("invalid filename");
+    pub fn dump_sampled_trace_to_file(filename: &str) -> Result<()> {
+        let c_str = std::ffi::CString::new(filename)
+            .map_err(|_| Error::RuntimeError("filename contains a NUL byte".into()))?;
         unsafe { hermes__DumpSampledTraceToFile(c_str.as_ptr()) }
+        Ok(())
     }
 
     /// Set a global fatal error handler.
@@ -566,7 +770,7 @@ impl Runtime {
     /// # Safety
     /// The handler function pointer must remain valid for the lifetime of the process.
     pub unsafe fn set_fatal_handler(handler: HermesFatalHandler) {
-        unsafe { hermes__SetFatalHandler(handler) }
+        unsafe { hermes__SetFatalHandler(Some(handler)) }
     }
 
     /// Get the bytecode epilogue from a Hermes bytecode blob.
@@ -615,5 +819,55 @@ impl Runtime {
 impl Drop for Runtime {
     fn drop(&mut self) {
         unsafe { hermes__Runtime__Delete(self.raw) }
+    }
+}
+
+impl std::fmt::Debug for Runtime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Runtime({:?})", self.raw)
+    }
+}
+
+/// A thread-safe handle that can interrupt JavaScript running on a
+/// [`Runtime`] from another thread. Triggering after the runtime was dropped
+/// is a harmless no-op.
+///
+/// ```rust,no_run
+/// use rusty_hermes::Runtime;
+///
+/// let rt = Runtime::new().unwrap();
+/// let handle = rt.interrupt_handle();
+/// std::thread::spawn(move || {
+///     std::thread::sleep(std::time::Duration::from_millis(100));
+///     handle.trigger_timeout();
+/// });
+/// assert!(rt.eval("while (true) {}").is_err());
+/// ```
+pub struct InterruptHandle {
+    raw: *mut HermesInterruptHandle,
+}
+
+// The C side guards the runtime pointer with a mutex and clears it when the
+// runtime is destroyed, so the handle is safe to use from any thread.
+unsafe impl Send for InterruptHandle {}
+unsafe impl Sync for InterruptHandle {}
+
+impl InterruptHandle {
+    /// Ask the runtime to throw a timeout error at the next safe point.
+    /// Returns `false` if the runtime no longer exists.
+    pub fn trigger_timeout(&self) -> bool {
+        unsafe { hermes__InterruptHandle__TriggerTimeout(self.raw) }
+    }
+}
+
+impl Drop for InterruptHandle {
+    fn drop(&mut self) {
+        unsafe { hermes__InterruptHandle__Delete(self.raw) }
+    }
+}
+
+impl std::fmt::Debug for InterruptHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "InterruptHandle({:?})", self.raw)
     }
 }

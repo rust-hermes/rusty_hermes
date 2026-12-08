@@ -1,17 +1,146 @@
-use std::marker::PhantomData;
+use std::any::Any;
+use std::ffi::c_void;
+use std::mem::ManuallyDrop;
+use std::ptr::NonNull;
+use std::rc::Rc;
 
 use libhermes_sys::*;
 
 use crate::error::{Error, Result, check_error};
 use crate::propnameid::PropNameId;
 use crate::value::Value;
-use crate::{Array, Runtime};
+use crate::{Array, IntoJs, Runtime, expect_handle, handle_result, same_runtime};
 
 /// A JavaScript object handle.
 pub struct Object<'rt> {
-    pub(crate) pv: *mut std::ffi::c_void,
-    pub(crate) rt: *mut HermesRt,
-    pub(crate) _marker: PhantomData<&'rt ()>,
+    pub(crate) pv: *mut c_void,
+    pub(crate) rt: &'rt Runtime,
+}
+
+/// A Rust object exposed to JavaScript with custom property semantics.
+///
+/// Implement this trait and pass the value to [`Object::from_host_object`].
+/// Errors returned from the methods are thrown into JavaScript. Methods take
+/// `&self`; use interior mutability (`RefCell`) for mutable state.
+pub trait HostObject: Any {
+    /// Called for property reads (`obj.name`, `obj[name]`).
+    fn get<'a>(&self, rt: &'a Runtime, name: &PropNameId<'a>) -> Result<Value<'a>>;
+
+    /// Called for property writes. The default throws a `TypeError`, matching
+    /// JSI's default host object behavior.
+    fn set<'a>(&self, _rt: &'a Runtime, name: &PropNameId<'a>, _value: &Value<'a>) -> Result<()> {
+        Err(Error::js_named(
+            "TypeError",
+            format!(
+                "Cannot assign to property '{}' of a host object",
+                name.to_rust_string().unwrap_or_default()
+            ),
+        ))
+    }
+
+    /// Called for enumeration (`Object.keys`, `for...in`). Defaults to none.
+    fn property_names<'a>(&self, _rt: &'a Runtime) -> Result<Vec<PropNameId<'a>>> {
+        Ok(Vec::new())
+    }
+}
+
+type BoxedHost = Box<dyn HostObject>;
+
+unsafe extern "C" fn host_get_trampoline(
+    rt: *mut HermesRt,
+    name: *const c_void,
+    user_data: *mut c_void,
+) -> HermesValue {
+    let host = unsafe { &**(user_data as *const BoxedHost) };
+    let rt_ref = unsafe { Runtime::borrow_raw(rt) };
+    let name = ManuallyDrop::new(PropNameId {
+        pv: name as *mut c_void,
+        rt: &rt_ref,
+    });
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| host.get(&rt_ref, &name))) {
+        Ok(Ok(v)) => v.into_raw(),
+        Ok(Err(e)) => unsafe { crate::__private::throw_error(rt, &e) },
+        Err(p) => unsafe { crate::__private::throw_panic(rt, p) },
+    }
+}
+
+unsafe extern "C" fn host_set_trampoline(
+    rt: *mut HermesRt,
+    name: *const c_void,
+    value: *const HermesValue,
+    user_data: *mut c_void,
+) {
+    let host = unsafe { &**(user_data as *const BoxedHost) };
+    let rt_ref = unsafe { Runtime::borrow_raw(rt) };
+    let name = ManuallyDrop::new(PropNameId {
+        pv: name as *mut c_void,
+        rt: &rt_ref,
+    });
+    let value = ManuallyDrop::new(Value {
+        raw: unsafe { *value },
+        rt: &rt_ref,
+    });
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        host.set(&rt_ref, &name, &value)
+    })) {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => unsafe {
+            crate::__private::throw_error(rt, &e);
+        },
+        Err(p) => unsafe {
+            crate::__private::throw_panic(rt, p);
+        },
+    }
+}
+
+unsafe extern "C" fn host_names_trampoline(
+    rt: *mut HermesRt,
+    out_count: *mut usize,
+    user_data: *mut c_void,
+) -> *mut *mut c_void {
+    let host = unsafe { &**(user_data as *const BoxedHost) };
+    let rt_ref = unsafe { Runtime::borrow_raw(rt) };
+    unsafe { *out_count = 0 };
+    let names = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        host.property_names(&rt_ref)
+    })) {
+        Ok(Ok(names)) => names,
+        Ok(Err(e)) => {
+            unsafe { crate::__private::throw_error(rt, &e) };
+            return std::ptr::null_mut();
+        }
+        Err(p) => {
+            unsafe { crate::__private::throw_panic(rt, p) };
+            return std::ptr::null_mut();
+        }
+    };
+    if names.is_empty() {
+        return std::ptr::null_mut();
+    }
+    let array = unsafe { hermes__Alloc(names.len() * std::mem::size_of::<*mut c_void>()) }
+        as *mut *mut c_void;
+    if array.is_null() {
+        unsafe { crate::__private::throw_error(rt, &Error::RuntimeError("out of memory".into())) };
+        return std::ptr::null_mut();
+    }
+    let count = names.len();
+    for (i, name) in names.into_iter().enumerate() {
+        unsafe { *array.add(i) = name.into_raw() };
+    }
+    unsafe { *out_count = count };
+    array
+}
+
+unsafe extern "C" fn host_finalizer(user_data: *mut c_void) {
+    drop(unsafe { Box::from_raw(user_data as *mut BoxedHost) });
+}
+
+// -- typed native state -------------------------------------------------------
+
+type TypedState = Rc<dyn Any>;
+
+unsafe extern "C" fn typed_state_finalizer(data: *mut c_void) {
+    drop(unsafe { Box::from_raw(data as *mut TypedState) });
 }
 
 impl<'rt> Object<'rt> {
@@ -19,208 +148,128 @@ impl<'rt> Object<'rt> {
     pub fn new(rt: &'rt Runtime) -> Self {
         let pv = unsafe { hermes__Object__New(rt.raw) };
         Object {
-            pv,
-            rt: rt.raw,
-            _marker: PhantomData,
+            pv: expect_handle(rt, pv, "Object::new"),
+            rt,
         }
+    }
+
+    /// The runtime this object belongs to.
+    pub fn runtime(&self) -> &'rt Runtime {
+        self.rt
+    }
+
+    /// Create a second handle to the same object.
+    pub fn duplicate(&self) -> Object<'rt> {
+        Object {
+            pv: crate::value::clone_pv(self.rt, HermesValueKind_Object, self.pv),
+            rt: self.rt,
+        }
+    }
+
+    fn with_key<R>(&self, key: &str, f: impl FnOnce(*mut c_void) -> R) -> Result<R> {
+        let key_pv =
+            unsafe { hermes__String__CreateFromUtf8(self.rt.raw, key.as_ptr(), key.len()) };
+        let key_pv = handle_result(self.rt, key_pv, "create property key")?;
+        let out = f(key_pv);
+        unsafe { hermes__String__Release(key_pv) };
+        Ok(out)
+    }
+
+    fn convert(&self, val: impl IntoJs<'rt>) -> Result<Value<'rt>> {
+        let v = val.into_js(self.rt)?;
+        same_runtime(self.rt, v.rt)?;
+        Ok(v)
     }
 
     // -- property access (string keys) -----------------------------------------
 
     /// Get a property by name.
     pub fn get(&self, key: &str) -> Result<Value<'rt>> {
-        let key_pv = unsafe { hermes__String__CreateFromUtf8(self.rt, key.as_ptr(), key.len()) };
-        let raw = unsafe { hermes__Object__GetProperty__String(self.rt, self.pv, key_pv) };
-        unsafe { hermes__String__Release(key_pv) };
-        check_error(self.rt)?;
+        let raw = self.with_key(key, |k| unsafe {
+            hermes__Object__GetProperty__String(self.rt.raw, self.pv, k)
+        })?;
+        check_error(self.rt.raw)?;
         Ok(unsafe { Value::from_raw(self.rt, raw) })
     }
 
-    /// Set a property by name.
-    pub fn set(&self, key: &str, val: Value<'rt>) -> Result<()> {
-        let key_pv = unsafe { hermes__String__CreateFromUtf8(self.rt, key.as_ptr(), key.len()) };
-        let ok = unsafe { hermes__Object__SetProperty__String(self.rt, self.pv, key_pv, &val.raw) };
-        unsafe { hermes__String__Release(key_pv) };
+    /// Set a property by name. Accepts anything convertible with [`IntoJs`].
+    pub fn set(&self, key: &str, val: impl IntoJs<'rt>) -> Result<()> {
+        let v = self.convert(val)?;
+        let ok = self.with_key(key, |k| unsafe {
+            hermes__Object__SetProperty__String(self.rt.raw, self.pv, k, &v.raw)
+        })?;
         if !ok {
-            return check_error(self.rt).map(|_| ());
+            check_error(self.rt.raw)?;
         }
         Ok(())
     }
 
-    /// Check whether a property exists.
-    pub fn has(&self, key: &str) -> bool {
-        let key_pv = unsafe { hermes__String__CreateFromUtf8(self.rt, key.as_ptr(), key.len()) };
-        let result = unsafe { hermes__Object__HasProperty__String(self.rt, self.pv, key_pv) };
-        unsafe { hermes__String__Release(key_pv) };
-        result
+    /// Check whether a property exists (JS `key in obj`).
+    pub fn has(&self, key: &str) -> Result<bool> {
+        let mut out = false;
+        let ok = self.with_key(key, |k| unsafe {
+            hermes__Object__HasProperty__String(self.rt.raw, self.pv, k, &mut out)
+        })?;
+        if !ok {
+            check_error(self.rt.raw)?;
+        }
+        Ok(out)
+    }
+
+    /// Delete a property by name.
+    pub fn delete(&self, key: &str) -> Result<()> {
+        let ok = self.with_key(key, |k| unsafe {
+            hermes__Object__DeleteProperty__String(self.rt.raw, self.pv, k)
+        })?;
+        if !ok {
+            check_error(self.rt.raw)?;
+        }
+        Ok(())
     }
 
     // -- property access (PropNameID keys) ------------------------------------
 
     /// Get a property using a [`PropNameId`] key.
     pub fn get_with_propname(&self, key: &PropNameId<'rt>) -> Result<Value<'rt>> {
-        let raw = unsafe { hermes__Object__GetProperty__PropNameID(self.rt, self.pv, key.pv) };
-        check_error(self.rt)?;
+        same_runtime(self.rt, key.rt)?;
+        let raw = unsafe { hermes__Object__GetProperty__PropNameID(self.rt.raw, self.pv, key.pv) };
+        check_error(self.rt.raw)?;
         Ok(unsafe { Value::from_raw(self.rt, raw) })
     }
 
     /// Set a property using a [`PropNameId`] key.
-    pub fn set_with_propname(&self, key: &PropNameId<'rt>, val: Value<'rt>) -> Result<()> {
-        let ok =
-            unsafe { hermes__Object__SetProperty__PropNameID(self.rt, self.pv, key.pv, &val.raw) };
+    pub fn set_with_propname(&self, key: &PropNameId<'rt>, val: impl IntoJs<'rt>) -> Result<()> {
+        same_runtime(self.rt, key.rt)?;
+        let v = self.convert(val)?;
+        let ok = unsafe {
+            hermes__Object__SetProperty__PropNameID(self.rt.raw, self.pv, key.pv, &v.raw)
+        };
         if !ok {
-            return check_error(self.rt).map(|_| ());
+            check_error(self.rt.raw)?;
         }
         Ok(())
     }
 
     /// Check whether a property exists using a [`PropNameId`] key.
-    pub fn has_with_propname(&self, key: &PropNameId<'rt>) -> bool {
-        unsafe { hermes__Object__HasProperty__PropNameID(self.rt, self.pv, key.pv) }
-    }
-
-    // -- host object support ---------------------------------------------------
-
-    /// Create a JS object backed by a HostObject with custom get/set/getPropertyNames callbacks.
-    ///
-    /// # Safety
-    /// The caller must ensure callback function pointers and `user_data` remain valid
-    /// until the `finalizer` is called.
-    pub unsafe fn create_host_object(
-        rt: &'rt Runtime,
-        get_cb: HermesHostObjectGetCallback,
-        set_cb: HermesHostObjectSetCallback,
-        get_names_cb: HermesHostObjectGetPropertyNamesCallback,
-        user_data: *mut std::ffi::c_void,
-        finalizer: HermesHostObjectFinalizer,
-    ) -> Self {
-        unsafe {
-            let pv = hermes__Object__CreateFromHostObject(
-                rt.raw,
-                get_cb,
-                set_cb,
-                get_names_cb,
-                user_data,
-                finalizer,
-            );
-            Object {
-                pv,
-                rt: rt.raw,
-                _marker: PhantomData,
-            }
-        }
-    }
-
-    /// Get the opaque user_data pointer from a HostObject, or null if not a HostObject.
-    pub fn get_host_object_data(&self) -> *mut std::ffi::c_void {
-        unsafe { hermes__Object__GetHostObject(self.rt, self.pv) }
-    }
-
-    /// Get all own property names as an [`Array`].
-    pub fn property_names(&self) -> Result<Array<'rt>> {
-        let arr_pv = unsafe { hermes__Object__GetPropertyNames(self.rt, self.pv) };
-        check_error(self.rt)?;
-        Ok(Array {
-            pv: arr_pv,
-            rt: self.rt,
-            _marker: PhantomData,
-        })
-    }
-
-    // -- type checks -----------------------------------------------------------
-
-    pub fn is_array(&self) -> bool {
-        unsafe { hermes__Object__IsArray(self.rt, self.pv) }
-    }
-
-    pub fn is_function(&self) -> bool {
-        unsafe { hermes__Object__IsFunction(self.rt, self.pv) }
-    }
-
-    pub fn is_array_buffer(&self) -> bool {
-        unsafe { hermes__Object__IsArrayBuffer(self.rt, self.pv) }
-    }
-
-    /// Check whether this object is a TypedArray (`Uint8Array`, `Int32Array`,
-    /// `Float64Array`, ...).
-    pub fn is_typed_array(&self) -> bool {
-        unsafe { hermes__Object__IsTypedArray(self.rt, self.pv) }
-    }
-
-    pub fn is_uint8_array(&self) -> bool {
-        unsafe { hermes__Object__IsUint8Array(self.rt, self.pv) }
-    }
-
-    pub fn strict_equals(&self, other: &Object<'rt>) -> bool {
-        unsafe { hermes__Object__StrictEquals(self.rt, self.pv, other.pv) }
-    }
-
-    pub fn instance_of(&self, func: &Object<'rt>) -> bool {
-        unsafe { hermes__Object__InstanceOf(self.rt, self.pv, func.pv) }
-    }
-
-    /// Hint to the GC about external memory associated with this object.
-    pub fn set_external_memory_pressure(&self, amount: usize) {
-        unsafe { hermes__Object__SetExternalMemoryPressure(self.rt, self.pv, amount) }
-    }
-
-    /// Check if this object has attached native state.
-    pub fn has_native_state(&self) -> bool {
-        unsafe { hermes__Object__HasNativeState(self.rt, self.pv) }
-    }
-
-    /// Get the native state pointer, or null if none.
-    pub fn get_native_state(&self) -> *mut std::ffi::c_void {
-        unsafe { hermes__Object__GetNativeState(self.rt, self.pv) }
-    }
-
-    /// Attach native state to this object. The `finalizer` is called when the
-    /// object is garbage collected.
-    ///
-    /// # Safety
-    /// The caller must ensure `data` remains valid until the finalizer is called.
-    pub unsafe fn set_native_state(
-        &self,
-        data: *mut std::ffi::c_void,
-        finalizer: HermesNativeStateFinalizer,
-    ) {
-        unsafe {
-            hermes__Object__SetNativeState(self.rt, self.pv, data, finalizer);
-        }
-    }
-
-    /// Check if this object is a HostObject.
-    pub fn is_host_object(&self) -> bool {
-        unsafe { hermes__Object__IsHostObject(self.rt, self.pv) }
-    }
-
-    // -- delete property -------------------------------------------------------
-
-    /// Delete a property by name.
-    pub fn delete(&self, key: &str) -> Result<()> {
-        let key_pv = unsafe { hermes__String__CreateFromUtf8(self.rt, key.as_ptr(), key.len()) };
-        let ok = unsafe { hermes__Object__DeleteProperty__String(self.rt, self.pv, key_pv) };
-        unsafe { hermes__String__Release(key_pv) };
+    pub fn has_with_propname(&self, key: &PropNameId<'rt>) -> Result<bool> {
+        same_runtime(self.rt, key.rt)?;
+        let mut out = false;
+        let ok = unsafe {
+            hermes__Object__HasProperty__PropNameID(self.rt.raw, self.pv, key.pv, &mut out)
+        };
         if !ok {
-            return check_error(self.rt).map(|_| ());
+            check_error(self.rt.raw)?;
         }
-        Ok(())
+        Ok(out)
     }
 
     /// Delete a property using a [`PropNameId`] key.
     pub fn delete_with_propname(&self, key: &PropNameId<'rt>) -> Result<()> {
-        let ok = unsafe { hermes__Object__DeleteProperty__PropNameID(self.rt, self.pv, key.pv) };
+        same_runtime(self.rt, key.rt)?;
+        let ok =
+            unsafe { hermes__Object__DeleteProperty__PropNameID(self.rt.raw, self.pv, key.pv) };
         if !ok {
-            return check_error(self.rt).map(|_| ());
-        }
-        Ok(())
-    }
-
-    /// Delete a property using a [`Value`] key (computed property access).
-    pub fn delete_with_value(&self, key: &Value<'rt>) -> Result<()> {
-        let ok = unsafe { hermes__Object__DeleteProperty__Value(self.rt, self.pv, &key.raw) };
-        if !ok {
-            return check_error(self.rt).map(|_| ());
+            check_error(self.rt.raw)?;
         }
         Ok(())
     }
@@ -229,52 +278,268 @@ impl<'rt> Object<'rt> {
 
     /// Get a property using a [`Value`] key (computed property access).
     pub fn get_with_value(&self, key: &Value<'rt>) -> Result<Value<'rt>> {
-        let raw = unsafe { hermes__Object__GetProperty__Value(self.rt, self.pv, &key.raw) };
-        check_error(self.rt)?;
+        same_runtime(self.rt, key.rt)?;
+        let raw = unsafe { hermes__Object__GetProperty__Value(self.rt.raw, self.pv, &key.raw) };
+        check_error(self.rt.raw)?;
         Ok(unsafe { Value::from_raw(self.rt, raw) })
     }
 
     /// Set a property using a [`Value`] key (computed property access).
-    pub fn set_with_value(&self, key: &Value<'rt>, val: Value<'rt>) -> Result<()> {
+    pub fn set_with_value(&self, key: &Value<'rt>, val: impl IntoJs<'rt>) -> Result<()> {
+        same_runtime(self.rt, key.rt)?;
+        let v = self.convert(val)?;
         let ok =
-            unsafe { hermes__Object__SetProperty__Value(self.rt, self.pv, &key.raw, &val.raw) };
+            unsafe { hermes__Object__SetProperty__Value(self.rt.raw, self.pv, &key.raw, &v.raw) };
         if !ok {
-            return check_error(self.rt).map(|_| ());
+            check_error(self.rt.raw)?;
         }
         Ok(())
     }
 
-    /// Check whether a property exists using a [`Value`] key (computed property access).
-    pub fn has_with_value(&self, key: &Value<'rt>) -> bool {
-        unsafe { hermes__Object__HasProperty__Value(self.rt, self.pv, &key.raw) }
+    /// Check whether a property exists using a [`Value`] key.
+    pub fn has_with_value(&self, key: &Value<'rt>) -> Result<bool> {
+        same_runtime(self.rt, key.rt)?;
+        let mut out = false;
+        let ok =
+            unsafe { hermes__Object__HasProperty__Value(self.rt.raw, self.pv, &key.raw, &mut out) };
+        if !ok {
+            check_error(self.rt.raw)?;
+        }
+        Ok(out)
+    }
+
+    /// Delete a property using a [`Value`] key (computed property access).
+    pub fn delete_with_value(&self, key: &Value<'rt>) -> Result<()> {
+        same_runtime(self.rt, key.rt)?;
+        let ok = unsafe { hermes__Object__DeleteProperty__Value(self.rt.raw, self.pv, &key.raw) };
+        if !ok {
+            check_error(self.rt.raw)?;
+        }
+        Ok(())
+    }
+
+    /// Get all enumerable property names as an [`Array`].
+    pub fn property_names(&self) -> Result<Array<'rt>> {
+        let pv = unsafe { hermes__Object__GetPropertyNames(self.rt.raw, self.pv) };
+        Ok(Array {
+            pv: handle_result(self.rt, pv, "property_names")?,
+            rt: self.rt,
+        })
+    }
+
+    // -- type checks -----------------------------------------------------------
+
+    pub fn is_array(&self) -> bool {
+        unsafe { hermes__Object__IsArray(self.rt.raw, self.pv) }
+    }
+
+    pub fn is_function(&self) -> bool {
+        unsafe { hermes__Object__IsFunction(self.rt.raw, self.pv) }
+    }
+
+    pub fn is_array_buffer(&self) -> bool {
+        unsafe { hermes__Object__IsArrayBuffer(self.rt.raw, self.pv) }
+    }
+
+    /// Check whether this object is a TypedArray (`Uint8Array`, `Int32Array`,
+    /// `Float64Array`, ...).
+    pub fn is_typed_array(&self) -> bool {
+        unsafe { hermes__Object__IsTypedArray(self.rt.raw, self.pv) }
+    }
+
+    pub fn is_uint8_array(&self) -> bool {
+        unsafe { hermes__Object__IsUint8Array(self.rt.raw, self.pv) }
+    }
+
+    /// Check if this object is a HostObject.
+    pub fn is_host_object(&self) -> bool {
+        unsafe { hermes__Object__IsHostObject(self.rt.raw, self.pv) }
+    }
+
+    /// JS `===` on object identity. Objects from different runtimes are never
+    /// equal.
+    pub fn strict_equals(&self, other: &Object<'rt>) -> bool {
+        std::ptr::eq(self.rt.raw, other.rt.raw)
+            && unsafe { hermes__Object__StrictEquals(self.rt.raw, self.pv, other.pv) }
+    }
+
+    /// JS `obj instanceof func`. Fails if `func` is not callable.
+    pub fn instance_of(&self, func: &Object<'rt>) -> Result<bool> {
+        same_runtime(self.rt, func.rt)?;
+        let mut out = false;
+        let ok = unsafe { hermes__Object__InstanceOf(self.rt.raw, self.pv, func.pv, &mut out) };
+        if !ok {
+            check_error(self.rt.raw)?;
+        }
+        Ok(out)
+    }
+
+    /// Hint to the GC about external memory associated with this object.
+    pub fn set_external_memory_pressure(&self, amount: usize) -> Result<()> {
+        let ok = unsafe { hermes__Object__SetExternalMemoryPressure(self.rt.raw, self.pv, amount) };
+        if !ok {
+            check_error(self.rt.raw)?;
+        }
+        Ok(())
+    }
+
+    // -- native state ------------------------------------------------------------
+
+    /// Check if this object has attached native state.
+    pub fn has_native_state(&self) -> bool {
+        unsafe { hermes__Object__HasNativeState(self.rt.raw, self.pv) }
+    }
+
+    /// Attach a Rust value to this object. It is dropped when the object is
+    /// garbage collected, or, if the state is replaced, at the next GC.
+    pub fn set_native_state<T: 'static>(&self, state: T) -> Result<()> {
+        let boxed: Box<TypedState> = Box::new(Rc::new(state));
+        let ok = unsafe {
+            hermes__Object__SetNativeState(
+                self.rt.raw,
+                self.pv,
+                Box::into_raw(boxed) as *mut c_void,
+                typed_state_finalizer,
+            )
+        };
+        if !ok {
+            check_error(self.rt.raw)?;
+        }
+        Ok(())
+    }
+
+    /// Get the Rust value attached with [`set_native_state`](Self::set_native_state),
+    /// if it exists and has type `T`.
+    pub fn native_state<T: 'static>(&self) -> Option<Rc<T>> {
+        let data = unsafe {
+            hermes__Object__GetNativeStateIf(self.rt.raw, self.pv, typed_state_finalizer)
+        };
+        if data.is_null() {
+            return None;
+        }
+        let state = unsafe { &*(data as *const TypedState) };
+        state.clone().downcast::<T>().ok()
+    }
+
+    /// Attach raw native state with a custom finalizer.
+    ///
+    /// # Safety
+    /// `data` must remain valid until `finalizer` is called.
+    pub unsafe fn set_native_state_raw(
+        &self,
+        data: *mut c_void,
+        finalizer: HermesNativeStateFinalizer,
+    ) -> Result<()> {
+        let ok = unsafe { hermes__Object__SetNativeState(self.rt.raw, self.pv, data, finalizer) };
+        if !ok {
+            check_error(self.rt.raw)?;
+        }
+        Ok(())
+    }
+
+    /// Get the raw native state pointer, or `None` if there is none.
+    pub fn native_state_raw(&self) -> Option<NonNull<c_void>> {
+        NonNull::new(unsafe { hermes__Object__GetNativeState(self.rt.raw, self.pv) })
+    }
+
+    // -- host objects ----------------------------------------------------------
+
+    /// Create a JS object whose property access is implemented by `host`.
+    pub fn from_host_object(rt: &'rt Runtime, host: impl HostObject) -> Result<Self> {
+        let boxed: Box<BoxedHost> = Box::new(Box::new(host));
+        let user_data = Box::into_raw(boxed) as *mut c_void;
+        let pv = unsafe {
+            hermes__Object__CreateFromHostObject(
+                rt.raw,
+                host_get_trampoline,
+                Some(host_set_trampoline),
+                Some(host_names_trampoline),
+                user_data,
+                Some(host_finalizer),
+            )
+        };
+        // The binding owns `user_data` from here on and runs the finalizer
+        // exactly once, also when creation fails.
+        Ok(Object {
+            pv: handle_result(rt, pv, "from_host_object")?,
+            rt,
+        })
+    }
+
+    /// Borrow the [`HostObject`] behind this object, if it was created with
+    /// [`from_host_object`](Self::from_host_object) and has type `T`.
+    pub fn host_object<T: HostObject>(&self) -> Option<&T> {
+        let data =
+            unsafe { hermes__Object__GetHostObjectIf(self.rt.raw, self.pv, host_get_trampoline) };
+        if data.is_null() {
+            return None;
+        }
+        let host: &dyn HostObject = unsafe { &**(data as *const BoxedHost) };
+        (host as &dyn Any).downcast_ref::<T>()
+    }
+
+    /// Create a JS object backed by raw C callbacks.
+    ///
+    /// # Safety
+    /// The callback function pointers and `user_data` must remain valid until
+    /// `finalizer` is called.
+    pub unsafe fn create_host_object(
+        rt: &'rt Runtime,
+        get_cb: HermesHostObjectGetCallback,
+        set_cb: Option<HermesHostObjectSetCallback>,
+        get_names_cb: Option<HermesHostObjectGetPropertyNamesCallback>,
+        user_data: *mut c_void,
+        finalizer: Option<HermesHostObjectFinalizer>,
+    ) -> Result<Self> {
+        let pv = unsafe {
+            hermes__Object__CreateFromHostObject(
+                rt.raw,
+                get_cb,
+                set_cb,
+                get_names_cb,
+                user_data,
+                finalizer,
+            )
+        };
+        Ok(Object {
+            pv: handle_result(rt, pv, "create_host_object")?,
+            rt,
+        })
+    }
+
+    /// Get the opaque `user_data` of a host object created with
+    /// [`create_host_object`](Self::create_host_object), or `None` if this is
+    /// not such an object.
+    pub fn host_object_data(&self) -> Option<NonNull<c_void>> {
+        NonNull::new(unsafe { hermes__Object__GetHostObject(self.rt.raw, self.pv) })
     }
 
     // -- prototype operations --------------------------------------------------
 
     /// Create a new object with the given prototype.
     pub fn create_with_prototype(rt: &'rt Runtime, prototype: &Value<'rt>) -> Result<Self> {
+        same_runtime(rt, prototype.rt)?;
         let pv = unsafe { hermes__Object__CreateWithPrototype(rt.raw, &prototype.raw) };
-        check_error(rt.raw)?;
         Ok(Object {
-            pv,
-            rt: rt.raw,
-            _marker: PhantomData,
+            pv: handle_result(rt, pv, "create_with_prototype")?,
+            rt,
         })
     }
 
     /// Set the prototype of this object.
     pub fn set_prototype(&self, prototype: &Value<'rt>) -> Result<()> {
-        let ok = unsafe { hermes__Object__SetPrototype(self.rt, self.pv, &prototype.raw) };
+        same_runtime(self.rt, prototype.rt)?;
+        let ok = unsafe { hermes__Object__SetPrototype(self.rt.raw, self.pv, &prototype.raw) };
         if !ok {
-            return check_error(self.rt).map(|_| ());
+            check_error(self.rt.raw)?;
         }
         Ok(())
     }
 
     /// Get the prototype of this object.
     pub fn get_prototype(&self) -> Result<Value<'rt>> {
-        let raw = unsafe { hermes__Object__GetPrototype(self.rt, self.pv) };
-        check_error(self.rt)?;
+        let raw = unsafe { hermes__Object__GetPrototype(self.rt.raw, self.pv) };
+        check_error(self.rt.raw)?;
         Ok(unsafe { Value::from_raw(self.rt, raw) })
     }
 
@@ -282,7 +547,7 @@ impl<'rt> Object<'rt> {
 
     /// Get the unique ID for this object (Hermes-specific).
     pub fn unique_id(&self) -> u64 {
-        unsafe { hermes__Object__GetUniqueID(self.rt, self.pv) }
+        unsafe { hermes__Object__GetUniqueID(self.rt.raw, self.pv) }
     }
 }
 
@@ -296,14 +561,13 @@ impl Drop for Object<'_> {
 
 impl<'rt> From<Object<'rt>> for Value<'rt> {
     fn from(obj: Object<'rt>) -> Value<'rt> {
-        let obj = std::mem::ManuallyDrop::new(obj);
+        let obj = ManuallyDrop::new(obj);
         Value {
             raw: HermesValue {
                 kind: HermesValueKind_Object,
                 data: HermesValueData { pointer: obj.pv },
             },
             rt: obj.rt,
-            _marker: PhantomData,
         }
     }
 }

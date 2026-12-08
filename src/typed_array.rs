@@ -1,43 +1,54 @@
-use std::marker::PhantomData;
+use std::ffi::c_void;
+use std::mem::ManuallyDrop;
 
 use libhermes_sys::*;
 
 use crate::error::{Error, Result, check_error};
 use crate::value::Value;
-use crate::{ArrayBuffer, Runtime};
+use crate::{ArrayBuffer, Runtime, handle_result, same_runtime};
 
 /// Call a `hermes__TypedArray__*` size accessor and surface any pending error.
 fn size_prop(
-    rt: *mut HermesRt,
-    pv: *const std::ffi::c_void,
-    f: unsafe extern "C" fn(*mut HermesRt, *const std::ffi::c_void, *mut usize) -> bool,
+    rt: &Runtime,
+    pv: *const c_void,
+    f: unsafe extern "C" fn(*mut HermesRt, *const c_void, *mut usize) -> bool,
 ) -> Result<usize> {
     let mut out = 0;
-    if !unsafe { f(rt, pv, &mut out) } {
-        check_error(rt)?;
+    if !unsafe { f(rt.raw, pv, &mut out) } {
+        check_error(rt.raw)?;
     }
     Ok(out)
 }
 
-fn buffer_of<'rt>(rt: *mut HermesRt, pv: *const std::ffi::c_void) -> Result<ArrayBuffer<'rt>> {
-    let buf = unsafe { hermes__TypedArray__Buffer(rt, pv) };
-    check_error(rt)?;
+fn buffer_of<'rt>(rt: &'rt Runtime, pv: *const c_void) -> Result<ArrayBuffer<'rt>> {
+    let buf = unsafe { hermes__TypedArray__Buffer(rt.raw, pv) };
     Ok(ArrayBuffer {
-        pv: buf,
+        pv: handle_result(rt, buf, "TypedArray::buffer")?,
         rt,
-        _marker: PhantomData,
     })
 }
 
 /// A JavaScript TypedArray handle (`Uint8Array`, `Int32Array`,
 /// `Float64Array`, ...).
 pub struct TypedArray<'rt> {
-    pub(crate) pv: *mut std::ffi::c_void,
-    pub(crate) rt: *mut HermesRt,
-    pub(crate) _marker: PhantomData<&'rt ()>,
+    pub(crate) pv: *mut c_void,
+    pub(crate) rt: &'rt Runtime,
 }
 
 impl<'rt> TypedArray<'rt> {
+    /// The runtime this array belongs to.
+    pub fn runtime(&self) -> &'rt Runtime {
+        self.rt
+    }
+
+    /// Create a second handle to the same array.
+    pub fn duplicate(&self) -> TypedArray<'rt> {
+        TypedArray {
+            pv: crate::value::clone_pv(self.rt, HermesValueKind_Object, self.pv),
+            rt: self.rt,
+        }
+    }
+
     /// The `ArrayBuffer` this TypedArray views.
     pub fn buffer(&self) -> Result<ArrayBuffer<'rt>> {
         buffer_of(self.rt, self.pv)
@@ -60,7 +71,19 @@ impl<'rt> TypedArray<'rt> {
 
     /// Check whether this TypedArray is a `Uint8Array`.
     pub fn is_uint8_array(&self) -> bool {
-        unsafe { hermes__Object__IsUint8Array(self.rt, self.pv) }
+        unsafe { hermes__Object__IsUint8Array(self.rt.raw, self.pv) }
+    }
+
+    /// Copy the viewed bytes into a `Vec`.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        let buf = self.buffer()?;
+        let offset = self.byte_offset()?;
+        let len = self.byte_length()?;
+        let data = buf.data();
+        data.get(offset..offset.saturating_add(len))
+            .filter(|s| s.len() == len)
+            .map(|s| s.iter().map(std::cell::Cell::get).collect())
+            .ok_or_else(|| Error::RuntimeError("TypedArray view is out of bounds".into()))
     }
 }
 
@@ -72,14 +95,13 @@ impl Drop for TypedArray<'_> {
 
 impl<'rt> From<TypedArray<'rt>> for Value<'rt> {
     fn from(ta: TypedArray<'rt>) -> Value<'rt> {
-        let ta = std::mem::ManuallyDrop::new(ta);
+        let ta = ManuallyDrop::new(ta);
         Value {
             raw: HermesValue {
                 kind: HermesValueKind_Object,
                 data: HermesValueData { pointer: ta.pv },
             },
             rt: ta.rt,
-            _marker: PhantomData,
         }
     }
 }
@@ -99,20 +121,17 @@ impl std::fmt::Debug for TypedArray<'_> {
 
 /// A JavaScript `Uint8Array` handle.
 pub struct Uint8Array<'rt> {
-    pub(crate) pv: *mut std::ffi::c_void,
-    pub(crate) rt: *mut HermesRt,
-    pub(crate) _marker: PhantomData<&'rt ()>,
+    pub(crate) pv: *mut c_void,
+    pub(crate) rt: &'rt Runtime,
 }
 
 impl<'rt> Uint8Array<'rt> {
     /// Create a zero-filled `Uint8Array` with `length` elements.
     pub fn new(rt: &'rt Runtime, length: usize) -> Result<Self> {
         let pv = unsafe { hermes__Uint8Array__New(rt.raw, length) };
-        check_error(rt.raw)?;
         Ok(Uint8Array {
-            pv,
-            rt: rt.raw,
-            _marker: PhantomData,
+            pv: handle_result(rt, pv, "Uint8Array::new")?,
+            rt,
         })
     }
 
@@ -124,22 +143,34 @@ impl<'rt> Uint8Array<'rt> {
         offset: usize,
         length: usize,
     ) -> Result<Self> {
+        same_runtime(rt, buffer.rt)?;
         let pv = unsafe { hermes__Uint8Array__NewWithBuffer(rt.raw, buffer.pv, offset, length) };
-        check_error(rt.raw)?;
         Ok(Uint8Array {
-            pv,
-            rt: rt.raw,
-            _marker: PhantomData,
+            pv: handle_result(rt, pv, "Uint8Array::with_buffer")?,
+            rt,
         })
     }
 
     /// Create a `Uint8Array` holding a copy of `bytes`.
     pub fn from_bytes(rt: &'rt Runtime, bytes: &[u8]) -> Result<Self> {
         let arr = Self::new(rt, bytes.len())?;
-        let mut buf = arr.buffer()?;
+        let buf = arr.buffer()?;
         let offset = arr.byte_offset()?;
-        buf.data_mut()[offset..offset + bytes.len()].copy_from_slice(bytes);
+        buf.write(offset, bytes)?;
         Ok(arr)
+    }
+
+    /// The runtime this array belongs to.
+    pub fn runtime(&self) -> &'rt Runtime {
+        self.rt
+    }
+
+    /// Create a second handle to the same array.
+    pub fn duplicate(&self) -> Uint8Array<'rt> {
+        Uint8Array {
+            pv: crate::value::clone_pv(self.rt, HermesValueKind_Object, self.pv),
+            rt: self.rt,
+        }
     }
 
     /// Copy the viewed bytes into a `Vec`.
@@ -147,10 +178,23 @@ impl<'rt> Uint8Array<'rt> {
         let buf = self.buffer()?;
         let offset = self.byte_offset()?;
         let len = self.byte_length()?;
-        buf.data()
-            .get(offset..offset + len)
-            .map(<[u8]>::to_vec)
+        let data = buf.data();
+        data.get(offset..offset.saturating_add(len))
+            .filter(|s| s.len() == len)
+            .map(|s| s.iter().map(std::cell::Cell::get).collect())
             .ok_or_else(|| Error::RuntimeError("Uint8Array view is out of bounds".into()))
+    }
+
+    /// Copy `bytes` into the array at element `offset`.
+    pub fn write(&self, offset: usize, bytes: &[u8]) -> Result<()> {
+        let len = self.byte_length()?;
+        if offset.checked_add(bytes.len()).is_none_or(|end| end > len) {
+            return Err(Error::RuntimeError(
+                "write is outside the Uint8Array".into(),
+            ));
+        }
+        let buf = self.buffer()?;
+        buf.write(self.byte_offset()? + offset, bytes)
     }
 
     /// The `ArrayBuffer` this array views.
@@ -182,11 +226,10 @@ impl Drop for Uint8Array<'_> {
 
 impl<'rt> From<Uint8Array<'rt>> for TypedArray<'rt> {
     fn from(arr: Uint8Array<'rt>) -> TypedArray<'rt> {
-        let arr = std::mem::ManuallyDrop::new(arr);
+        let arr = ManuallyDrop::new(arr);
         TypedArray {
             pv: arr.pv,
             rt: arr.rt,
-            _marker: PhantomData,
         }
     }
 }

@@ -1,8 +1,8 @@
-use libhermes_sys::*;
-
-use crate::Runtime;
 use crate::error::{Error, Result};
 use crate::value::Value;
+use crate::{
+    Array, ArrayBuffer, BigInt, Function, JsString, Object, Runtime, Symbol, TypedArray, Uint8Array,
+};
 
 /// Convert a Rust value into a JS [`Value`].
 pub trait IntoJs<'rt> {
@@ -22,21 +22,73 @@ impl<'rt> IntoJs<'rt> for Value<'rt> {
     }
 }
 
-impl<'rt> IntoJs<'rt> for () {
+impl<'rt> IntoJs<'rt> for &Value<'rt> {
     fn into_js(self, _rt: &'rt Runtime) -> Result<Value<'rt>> {
-        Ok(Value::undefined())
+        Ok(self.duplicate())
+    }
+}
+
+macro_rules! impl_into_js_for_handles {
+    ($($ty:ident),*) => { $(
+        impl<'rt> IntoJs<'rt> for $ty<'rt> {
+            fn into_js(self, _rt: &'rt Runtime) -> Result<Value<'rt>> {
+                Ok(self.into())
+            }
+        }
+    )* };
+}
+
+impl_into_js_for_handles!(
+    Object,
+    Function,
+    Array,
+    JsString,
+    Symbol,
+    BigInt,
+    ArrayBuffer,
+    TypedArray,
+    Uint8Array
+);
+
+impl<'rt> IntoJs<'rt> for &Object<'rt> {
+    fn into_js(self, _rt: &'rt Runtime) -> Result<Value<'rt>> {
+        Ok(self.duplicate().into())
+    }
+}
+
+impl<'rt> IntoJs<'rt> for &Function<'rt> {
+    fn into_js(self, _rt: &'rt Runtime) -> Result<Value<'rt>> {
+        Ok(self.duplicate().into())
+    }
+}
+
+impl<'rt> IntoJs<'rt> for &Array<'rt> {
+    fn into_js(self, _rt: &'rt Runtime) -> Result<Value<'rt>> {
+        Ok(self.duplicate().into())
+    }
+}
+
+impl<'rt> IntoJs<'rt> for &JsString<'rt> {
+    fn into_js(self, _rt: &'rt Runtime) -> Result<Value<'rt>> {
+        Ok(self.duplicate().into())
+    }
+}
+
+impl<'rt> IntoJs<'rt> for () {
+    fn into_js(self, rt: &'rt Runtime) -> Result<Value<'rt>> {
+        Ok(Value::undefined(rt))
     }
 }
 
 impl<'rt> IntoJs<'rt> for bool {
-    fn into_js(self, _rt: &'rt Runtime) -> Result<Value<'rt>> {
-        Ok(Value::from_bool(self))
+    fn into_js(self, rt: &'rt Runtime) -> Result<Value<'rt>> {
+        Ok(Value::from_bool(rt, self))
     }
 }
 
 impl<'rt> IntoJs<'rt> for f64 {
-    fn into_js(self, _rt: &'rt Runtime) -> Result<Value<'rt>> {
-        Ok(Value::from_number(self))
+    fn into_js(self, rt: &'rt Runtime) -> Result<Value<'rt>> {
+        Ok(Value::from_number(rt, self))
     }
 }
 
@@ -54,15 +106,19 @@ impl_into_js_via_f64!(f32, i8, u8, i16, u16, i32, u32, i64, u64, isize, usize);
 
 impl<'rt> IntoJs<'rt> for String {
     fn into_js(self, rt: &'rt Runtime) -> Result<Value<'rt>> {
-        let js = crate::JsString::new(rt, &self);
-        Ok(js.into())
+        Ok(JsString::new(rt, &self).into())
+    }
+}
+
+impl<'rt> IntoJs<'rt> for &String {
+    fn into_js(self, rt: &'rt Runtime) -> Result<Value<'rt>> {
+        Ok(JsString::new(rt, self).into())
     }
 }
 
 impl<'rt> IntoJs<'rt> for &str {
     fn into_js(self, rt: &'rt Runtime) -> Result<Value<'rt>> {
-        let js = crate::JsString::new(rt, self);
-        Ok(js.into())
+        Ok(JsString::new(rt, self).into())
     }
 }
 
@@ -70,18 +126,61 @@ impl<'rt, T: IntoJs<'rt>> IntoJs<'rt> for Option<T> {
     fn into_js(self, rt: &'rt Runtime) -> Result<Value<'rt>> {
         match self {
             Some(v) => v.into_js(rt),
-            None => Ok(Value::null()),
+            None => Ok(Value::null(rt)),
         }
     }
 }
 
+fn array_from_iter<'rt, T: IntoJs<'rt>>(
+    rt: &'rt Runtime,
+    len: usize,
+    items: impl IntoIterator<Item = T>,
+) -> Result<Value<'rt>> {
+    let arr = Array::new(rt, len)?;
+    for (i, v) in items.into_iter().enumerate() {
+        arr.set(i, v)?;
+    }
+    Ok(arr.into())
+}
+
 impl<'rt, T: IntoJs<'rt>> IntoJs<'rt> for Vec<T> {
     fn into_js(self, rt: &'rt Runtime) -> Result<Value<'rt>> {
-        let arr = crate::Array::new(rt, self.len());
-        for (i, v) in self.into_iter().enumerate() {
-            arr.set(i, v.into_js(rt)?)?;
-        }
-        Ok(arr.into())
+        array_from_iter(rt, self.len(), self)
+    }
+}
+
+fn object_from_iter<'rt, T: IntoJs<'rt>>(
+    rt: &'rt Runtime,
+    items: impl IntoIterator<Item = (String, T)>,
+) -> Result<Value<'rt>> {
+    let obj = Object::new(rt);
+    for (key, val) in items {
+        obj.set(&key, val)?;
+    }
+    Ok(obj.into())
+}
+
+impl<'rt, T: IntoJs<'rt>> IntoJs<'rt> for std::collections::HashMap<String, T> {
+    fn into_js(self, rt: &'rt Runtime) -> Result<Value<'rt>> {
+        object_from_iter(rt, self)
+    }
+}
+
+impl<'rt, T: IntoJs<'rt>> IntoJs<'rt> for std::collections::BTreeMap<String, T> {
+    fn into_js(self, rt: &'rt Runtime) -> Result<Value<'rt>> {
+        object_from_iter(rt, self)
+    }
+}
+
+impl<'rt, T: IntoJs<'rt>> IntoJs<'rt> for std::collections::HashSet<T> {
+    fn into_js(self, rt: &'rt Runtime) -> Result<Value<'rt>> {
+        array_from_iter(rt, self.len(), self)
+    }
+}
+
+impl<'rt, T: IntoJs<'rt>> IntoJs<'rt> for std::collections::BTreeSet<T> {
+    fn into_js(self, rt: &'rt Runtime) -> Result<Value<'rt>> {
+        array_from_iter(rt, self.len(), self)
     }
 }
 
@@ -90,6 +189,34 @@ impl<'rt, T: IntoJs<'rt>> IntoJs<'rt> for Vec<T> {
 impl<'rt> FromJs<'rt> for Value<'rt> {
     fn from_js(_rt: &'rt Runtime, value: &Value<'rt>) -> Result<Self> {
         Ok(value.duplicate())
+    }
+}
+
+macro_rules! impl_from_js_for_handles {
+    ($($ty:ident => $conv:ident),*) => { $(
+        impl<'rt> FromJs<'rt> for $ty<'rt> {
+            fn from_js(_rt: &'rt Runtime, value: &Value<'rt>) -> Result<Self> {
+                value.duplicate().$conv()
+            }
+        }
+    )* };
+}
+
+impl_from_js_for_handles!(
+    Object => into_object,
+    Function => into_function,
+    Array => into_array,
+    JsString => into_string,
+    Symbol => into_symbol,
+    BigInt => into_bigint,
+    ArrayBuffer => into_array_buffer,
+    TypedArray => into_typed_array,
+    Uint8Array => into_uint8_array
+);
+
+impl<'rt> FromJs<'rt> for () {
+    fn from_js(_rt: &'rt Runtime, _value: &Value<'rt>) -> Result<Self> {
+        Ok(())
     }
 }
 
@@ -125,14 +252,13 @@ impl_from_js_via_f64!(f32, i8, u8, i16, u16, i32, u32, i64, u64, isize, usize);
 
 impl<'rt> FromJs<'rt> for String {
     fn from_js(_rt: &'rt Runtime, value: &Value<'rt>) -> Result<Self> {
-        if value.raw.kind != HermesValueKind_String {
+        if !value.is_string() {
             return Err(Error::TypeError {
                 expected: "string",
                 got: value.kind().name(),
             });
         }
-        let pv = unsafe { value.raw.data.pointer };
-        crate::string::pv_to_rust_string(value.rt, pv)
+        crate::string::pv_to_rust_string(value.rt.raw, unsafe { value.raw.data.pointer })
     }
 }
 
@@ -146,110 +272,61 @@ impl<'rt, T: FromJs<'rt>> FromJs<'rt> for Option<T> {
     }
 }
 
-impl<'rt, T: FromJs<'rt>> FromJs<'rt> for Vec<T> {
-    fn from_js(rt: &'rt Runtime, value: &Value<'rt>) -> Result<Self> {
-        let arr = value.duplicate().into_array()?;
-        let len = arr.len();
-        let mut out = Vec::with_capacity(len);
-        for i in 0..len {
-            out.push(T::from_js(rt, &arr.get(i)?)?);
-        }
-        Ok(out)
+fn collect_array<'rt, T: FromJs<'rt>, C: Extend<T> + Default>(
+    rt: &'rt Runtime,
+    value: &Value<'rt>,
+) -> Result<C> {
+    let arr = value.duplicate().into_array()?;
+    let len = arr.len()?;
+    let mut out = C::default();
+    for i in 0..len {
+        out.extend(std::iter::once(T::from_js(rt, &arr.get(i)?)?));
     }
+    Ok(out)
 }
 
-impl<'rt, T: IntoJs<'rt>> IntoJs<'rt> for std::collections::HashMap<String, T> {
-    fn into_js(self, rt: &'rt Runtime) -> Result<Value<'rt>> {
-        let obj = crate::Object::new(rt);
-        for (key, val) in self {
-            obj.set(&key, val.into_js(rt)?)?;
-        }
-        Ok(obj.into())
+fn collect_object<'rt, T: FromJs<'rt>, C: Extend<(String, T)> + Default>(
+    rt: &'rt Runtime,
+    value: &Value<'rt>,
+) -> Result<C> {
+    let obj = value.duplicate().into_object()?;
+    let names = obj.property_names()?;
+    let len = names.len()?;
+    let mut out = C::default();
+    for i in 0..len {
+        let key = String::from_js(rt, &names.get(i)?)?;
+        let val = obj.get(&key)?;
+        out.extend(std::iter::once((key, T::from_js(rt, &val)?)));
+    }
+    Ok(out)
+}
+
+impl<'rt, T: FromJs<'rt>> FromJs<'rt> for Vec<T> {
+    fn from_js(rt: &'rt Runtime, value: &Value<'rt>) -> Result<Self> {
+        collect_array(rt, value)
     }
 }
 
 impl<'rt, T: FromJs<'rt>> FromJs<'rt> for std::collections::HashMap<String, T> {
     fn from_js(rt: &'rt Runtime, value: &Value<'rt>) -> Result<Self> {
-        let obj = value.duplicate().into_object()?;
-        let names = obj.property_names()?;
-        let len = names.len();
-        let mut map = std::collections::HashMap::with_capacity(len);
-        for i in 0..len {
-            let key_val = names.get(i)?;
-            let key = String::from_js(rt, &key_val)?;
-            let val = obj.get(&key)?;
-            map.insert(key, T::from_js(rt, &val)?);
-        }
-        Ok(map)
-    }
-}
-
-impl<'rt, T: IntoJs<'rt>> IntoJs<'rt> for std::collections::BTreeMap<String, T> {
-    fn into_js(self, rt: &'rt Runtime) -> Result<Value<'rt>> {
-        let obj = crate::Object::new(rt);
-        for (key, val) in self {
-            obj.set(&key, val.into_js(rt)?)?;
-        }
-        Ok(obj.into())
+        collect_object(rt, value)
     }
 }
 
 impl<'rt, T: FromJs<'rt>> FromJs<'rt> for std::collections::BTreeMap<String, T> {
     fn from_js(rt: &'rt Runtime, value: &Value<'rt>) -> Result<Self> {
-        let obj = value.duplicate().into_object()?;
-        let names = obj.property_names()?;
-        let len = names.len();
-        let mut map = std::collections::BTreeMap::new();
-        for i in 0..len {
-            let key_val = names.get(i)?;
-            let key = String::from_js(rt, &key_val)?;
-            let val = obj.get(&key)?;
-            map.insert(key, T::from_js(rt, &val)?);
-        }
-        Ok(map)
-    }
-}
-
-impl<'rt, T: IntoJs<'rt>> IntoJs<'rt> for std::collections::HashSet<T> {
-    fn into_js(self, rt: &'rt Runtime) -> Result<Value<'rt>> {
-        let arr = crate::Array::new(rt, self.len());
-        for (i, v) in self.into_iter().enumerate() {
-            arr.set(i, v.into_js(rt)?)?;
-        }
-        Ok(arr.into())
+        collect_object(rt, value)
     }
 }
 
 impl<'rt, T: FromJs<'rt> + Eq + std::hash::Hash> FromJs<'rt> for std::collections::HashSet<T> {
     fn from_js(rt: &'rt Runtime, value: &Value<'rt>) -> Result<Self> {
-        let arr = value.duplicate().into_array()?;
-        let len = arr.len();
-        let mut set = std::collections::HashSet::with_capacity(len);
-        for i in 0..len {
-            set.insert(T::from_js(rt, &arr.get(i)?)?);
-        }
-        Ok(set)
-    }
-}
-
-impl<'rt, T: IntoJs<'rt>> IntoJs<'rt> for std::collections::BTreeSet<T> {
-    fn into_js(self, rt: &'rt Runtime) -> Result<Value<'rt>> {
-        let arr = crate::Array::new(rt, self.len());
-        for (i, v) in self.into_iter().enumerate() {
-            arr.set(i, v.into_js(rt)?)?;
-        }
-        Ok(arr.into())
+        collect_array(rt, value)
     }
 }
 
 impl<'rt, T: FromJs<'rt> + Ord> FromJs<'rt> for std::collections::BTreeSet<T> {
     fn from_js(rt: &'rt Runtime, value: &Value<'rt>) -> Result<Self> {
-        let arr = value.duplicate().into_array()?;
-        let len = arr.len();
-        let mut set = std::collections::BTreeSet::new();
-        for i in 0..len {
-            set.insert(T::from_js(rt, &arr.get(i)?)?);
-        }
-        Ok(set)
+        collect_array(rt, value)
     }
 }

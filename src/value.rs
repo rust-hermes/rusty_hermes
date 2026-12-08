@@ -1,10 +1,8 @@
-use std::marker::PhantomData;
-
 use libhermes_sys::*;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, check_error};
 use crate::{
-    Array, ArrayBuffer, BigInt, Function, JsString, Object, Symbol, TypedArray, Uint8Array,
+    Array, ArrayBuffer, BigInt, Function, JsString, Object, Runtime, Symbol, TypedArray, Uint8Array,
 };
 
 /// Kind tag for a [`Value`].
@@ -60,106 +58,77 @@ pub(crate) fn is_pointer_kind(kind: i32) -> bool {
     )
 }
 
-/// A JavaScript value handle tied to the lifetime of a [`Runtime`](crate::Runtime).
+/// A JavaScript value handle tied to the lifetime of a [`Runtime`].
 ///
 /// Owns the underlying `HermesValue`. Pointer-typed values (string, object,
-/// symbol, bigint) are released on drop.
+/// symbol, bigint) are released on drop. Every value, including primitives,
+/// knows its runtime, so it can never be used against the wrong engine.
 pub struct Value<'rt> {
     pub(crate) raw: HermesValue,
-    pub(crate) rt: *mut HermesRt,
-    pub(crate) _marker: PhantomData<&'rt ()>,
+    pub(crate) rt: &'rt Runtime,
 }
 
 impl<'rt> Value<'rt> {
-    // -- constructors for primitives (no runtime needed) -----------------------
+    // -- constructors for primitives ------------------------------------------
+
+    fn primitive(rt: &'rt Runtime, kind: i32, data: HermesValueData) -> Self {
+        Value {
+            raw: HermesValue { kind, data },
+            rt,
+        }
+    }
 
     /// Create an `undefined` value.
-    pub fn undefined() -> Self {
-        Value {
-            raw: HermesValue {
-                kind: HermesValueKind_Undefined,
-                data: HermesValueData { number: 0.0 },
-            },
-            rt: std::ptr::null_mut(),
-            _marker: PhantomData,
-        }
+    pub fn undefined(rt: &'rt Runtime) -> Self {
+        Self::primitive(
+            rt,
+            HermesValueKind_Undefined,
+            HermesValueData { number: 0.0 },
+        )
     }
 
     /// Create a `null` value.
-    pub fn null() -> Self {
-        Value {
-            raw: HermesValue {
-                kind: HermesValueKind_Null,
-                data: HermesValueData { number: 0.0 },
-            },
-            rt: std::ptr::null_mut(),
-            _marker: PhantomData,
-        }
+    pub fn null(rt: &'rt Runtime) -> Self {
+        Self::primitive(rt, HermesValueKind_Null, HermesValueData { number: 0.0 })
     }
 
     /// Create a boolean value.
-    pub fn from_bool(v: bool) -> Self {
-        Value {
-            raw: HermesValue {
-                kind: HermesValueKind_Boolean,
-                data: HermesValueData { boolean: v },
-            },
-            rt: std::ptr::null_mut(),
-            _marker: PhantomData,
-        }
+    pub fn from_bool(rt: &'rt Runtime, v: bool) -> Self {
+        Self::primitive(rt, HermesValueKind_Boolean, HermesValueData { boolean: v })
     }
 
     /// Create a number value.
-    pub fn from_number(v: f64) -> Self {
-        Value {
-            raw: HermesValue {
-                kind: HermesValueKind_Number,
-                data: HermesValueData { number: v },
-            },
-            rt: std::ptr::null_mut(),
-            _marker: PhantomData,
-        }
+    pub fn from_number(rt: &'rt Runtime, v: f64) -> Self {
+        Self::primitive(rt, HermesValueKind_Number, HermesValueData { number: v })
     }
 
     // -- from raw FFI result ---------------------------------------------------
 
-    /// Wrap a raw `HermesValue` returned from the FFI layer.
+    /// Wrap an owned raw `HermesValue` returned from the FFI layer.
     ///
     /// # Safety
-    /// The caller must ensure `rt` is valid and `raw` was produced by the same
-    /// runtime.
-    pub(crate) unsafe fn from_raw(rt: *mut HermesRt, raw: HermesValue) -> Self {
-        Value {
-            raw,
-            rt,
-            _marker: PhantomData,
+    /// `raw` must be an owned value produced by `rt`.
+    pub unsafe fn from_raw(rt: &'rt Runtime, raw: HermesValue) -> Self {
+        Value { raw, rt }
+    }
+
+    /// Clone a borrowed raw `HermesValue` and wrap it as an owned `Value`.
+    ///
+    /// # Safety
+    /// `raw` must belong to `rt` and be valid for the duration of the call.
+    pub unsafe fn from_raw_clone(rt: &'rt Runtime, raw: &HermesValue) -> Result<Self> {
+        if is_pointer_kind(raw.kind) {
+            let cloned = unsafe { hermes__Value__Clone(rt.raw, raw) };
+            check_error(rt.raw)?;
+            Ok(Value { raw: cloned, rt })
+        } else {
+            Ok(Value { raw: *raw, rt })
         }
     }
 
-    /// Clone a raw `HermesValue` and wrap it as an owned `Value`.
-    ///
-    /// For pointer types this calls `hermes__Value__Clone`; for primitives
-    /// the raw bits are simply copied.
-    ///
-    /// # Safety
-    /// `rt` must be a valid runtime pointer. `raw` must belong to that runtime.
-    pub unsafe fn from_raw_clone(rt: *mut HermesRt, raw: &HermesValue) -> Self {
-        unsafe {
-            if is_pointer_kind(raw.kind) {
-                let cloned = hermes__Value__Clone(rt, raw);
-                Value {
-                    raw: cloned,
-                    rt,
-                    _marker: PhantomData,
-                }
-            } else {
-                Value {
-                    raw: *raw,
-                    rt,
-                    _marker: PhantomData,
-                }
-            }
-        }
+    /// The runtime this value belongs to.
+    pub fn runtime(&self) -> &'rt Runtime {
+        self.rt
     }
 
     // -- kind checks -----------------------------------------------------------
@@ -219,219 +188,163 @@ impl<'rt> Value<'rt> {
 
     // -- consuming conversions to typed wrappers --------------------------------
 
+    fn take_pointer(self) -> (*mut std::ffi::c_void, &'rt Runtime) {
+        let this = std::mem::ManuallyDrop::new(self);
+        (unsafe { this.raw.data.pointer }, this.rt)
+    }
+
+    fn type_error(&self, expected: &'static str) -> Error {
+        Error::TypeError {
+            expected,
+            got: self.kind().name(),
+        }
+    }
+
     /// Convert to [`JsString`], consuming `self`. Returns `Err` if the value is
     /// not a string.
     pub fn into_string(self) -> Result<JsString<'rt>> {
         if !self.is_string() {
-            return Err(Error::TypeError {
-                expected: "string",
-                got: self.kind().name(),
-            });
+            return Err(self.type_error("string"));
         }
-        let this = std::mem::ManuallyDrop::new(self);
-        Ok(JsString {
-            pv: unsafe { this.raw.data.pointer },
-            rt: this.rt,
-            _marker: PhantomData,
-        })
+        let (pv, rt) = self.take_pointer();
+        Ok(JsString { pv, rt })
     }
 
     /// Convert to [`Object`], consuming `self`.
     pub fn into_object(self) -> Result<Object<'rt>> {
         if !self.is_object() {
-            return Err(Error::TypeError {
-                expected: "object",
-                got: self.kind().name(),
-            });
+            return Err(self.type_error("object"));
         }
-        let this = std::mem::ManuallyDrop::new(self);
-        Ok(Object {
-            pv: unsafe { this.raw.data.pointer },
-            rt: this.rt,
-            _marker: PhantomData,
-        })
+        let (pv, rt) = self.take_pointer();
+        Ok(Object { pv, rt })
     }
 
     /// Convert to [`Function`], consuming `self`.
     /// Checks that the value is an object **and** is callable.
     pub fn into_function(self) -> Result<Function<'rt>> {
         if !self.is_object() {
-            return Err(Error::TypeError {
-                expected: "function",
-                got: self.kind().name(),
-            });
+            return Err(self.type_error("function"));
         }
         let ptr = unsafe { self.raw.data.pointer };
-        let is_fn = unsafe { hermes__Object__IsFunction(self.rt, ptr) };
-        if !is_fn {
+        if !unsafe { hermes__Object__IsFunction(self.rt.raw, ptr) } {
             return Err(Error::TypeError {
                 expected: "function",
                 got: "object",
             });
         }
-        let this = std::mem::ManuallyDrop::new(self);
-        Ok(Function {
-            pv: ptr,
-            rt: this.rt,
-            _marker: PhantomData,
-        })
+        let (pv, rt) = self.take_pointer();
+        Ok(Function { pv, rt })
     }
 
     /// Convert to [`Array`], consuming `self`.
     pub fn into_array(self) -> Result<Array<'rt>> {
         if !self.is_object() {
-            return Err(Error::TypeError {
-                expected: "array",
-                got: self.kind().name(),
-            });
+            return Err(self.type_error("array"));
         }
         let ptr = unsafe { self.raw.data.pointer };
-        let is_arr = unsafe { hermes__Object__IsArray(self.rt, ptr) };
-        if !is_arr {
+        if !unsafe { hermes__Object__IsArray(self.rt.raw, ptr) } {
             return Err(Error::TypeError {
                 expected: "array",
                 got: "object",
             });
         }
-        let this = std::mem::ManuallyDrop::new(self);
-        Ok(Array {
-            pv: ptr,
-            rt: this.rt,
-            _marker: PhantomData,
-        })
+        let (pv, rt) = self.take_pointer();
+        Ok(Array { pv, rt })
     }
 
     /// Convert to [`Symbol`], consuming `self`.
     pub fn into_symbol(self) -> Result<Symbol<'rt>> {
         if !self.is_symbol() {
-            return Err(Error::TypeError {
-                expected: "symbol",
-                got: self.kind().name(),
-            });
+            return Err(self.type_error("symbol"));
         }
-        let this = std::mem::ManuallyDrop::new(self);
-        Ok(Symbol {
-            pv: unsafe { this.raw.data.pointer },
-            rt: this.rt,
-            _marker: PhantomData,
-        })
+        let (pv, rt) = self.take_pointer();
+        Ok(Symbol { pv, rt })
     }
 
     /// Convert to [`BigInt`], consuming `self`.
     pub fn into_bigint(self) -> Result<BigInt<'rt>> {
         if !self.is_bigint() {
-            return Err(Error::TypeError {
-                expected: "bigint",
-                got: self.kind().name(),
-            });
+            return Err(self.type_error("bigint"));
         }
-        let this = std::mem::ManuallyDrop::new(self);
-        Ok(BigInt {
-            pv: unsafe { this.raw.data.pointer },
-            rt: this.rt,
-            _marker: PhantomData,
-        })
+        let (pv, rt) = self.take_pointer();
+        Ok(BigInt { pv, rt })
     }
 
     /// Convert to [`ArrayBuffer`], consuming `self`.
     pub fn into_array_buffer(self) -> Result<ArrayBuffer<'rt>> {
         if !self.is_object() {
-            return Err(Error::TypeError {
-                expected: "arraybuffer",
-                got: self.kind().name(),
-            });
+            return Err(self.type_error("arraybuffer"));
         }
         let ptr = unsafe { self.raw.data.pointer };
-        let is_ab = unsafe { hermes__Object__IsArrayBuffer(self.rt, ptr) };
-        if !is_ab {
+        if !unsafe { hermes__Object__IsArrayBuffer(self.rt.raw, ptr) } {
             return Err(Error::TypeError {
                 expected: "arraybuffer",
                 got: "object",
             });
         }
-        let this = std::mem::ManuallyDrop::new(self);
-        Ok(ArrayBuffer {
-            pv: ptr,
-            rt: this.rt,
-            _marker: PhantomData,
-        })
+        let (pv, rt) = self.take_pointer();
+        Ok(ArrayBuffer { pv, rt })
     }
 
     /// Convert to [`TypedArray`], consuming `self`.
     pub fn into_typed_array(self) -> Result<TypedArray<'rt>> {
         if !self.is_object() {
-            return Err(Error::TypeError {
-                expected: "typedarray",
-                got: self.kind().name(),
-            });
+            return Err(self.type_error("typedarray"));
         }
         let ptr = unsafe { self.raw.data.pointer };
-        if !unsafe { hermes__Object__IsTypedArray(self.rt, ptr) } {
+        if !unsafe { hermes__Object__IsTypedArray(self.rt.raw, ptr) } {
             return Err(Error::TypeError {
                 expected: "typedarray",
                 got: "object",
             });
         }
-        let this = std::mem::ManuallyDrop::new(self);
-        Ok(TypedArray {
-            pv: ptr,
-            rt: this.rt,
-            _marker: PhantomData,
-        })
+        let (pv, rt) = self.take_pointer();
+        Ok(TypedArray { pv, rt })
     }
 
     /// Convert to [`Uint8Array`], consuming `self`.
     pub fn into_uint8_array(self) -> Result<Uint8Array<'rt>> {
         if !self.is_object() {
-            return Err(Error::TypeError {
-                expected: "uint8array",
-                got: self.kind().name(),
-            });
+            return Err(self.type_error("uint8array"));
         }
         let ptr = unsafe { self.raw.data.pointer };
-        if !unsafe { hermes__Object__IsUint8Array(self.rt, ptr) } {
+        if !unsafe { hermes__Object__IsUint8Array(self.rt.raw, ptr) } {
             return Err(Error::TypeError {
                 expected: "uint8array",
                 got: "object",
             });
         }
-        let this = std::mem::ManuallyDrop::new(self);
-        Ok(Uint8Array {
-            pv: ptr,
-            rt: this.rt,
-            _marker: PhantomData,
-        })
+        let (pv, rt) = self.take_pointer();
+        Ok(Uint8Array { pv, rt })
     }
 
     // -- conversion to string --------------------------------------------------
 
     /// Convert any value to a JS string (JS `String(value)` semantics).
     pub fn to_js_string(&self) -> Result<JsString<'rt>> {
-        let pv = unsafe { hermes__Value__ToString(self.rt, &self.raw) };
-        crate::error::check_error(self.rt)?;
-        Ok(JsString {
-            pv,
-            rt: self.rt,
-            _marker: PhantomData,
-        })
+        let pv = unsafe { hermes__Value__ToString(self.rt.raw, &self.raw) };
+        check_error(self.rt.raw)?;
+        Ok(JsString { pv, rt: self.rt })
     }
 
-    /// Deep-clone this value. Creates a new `PointerValue` for pointer types.
-    /// Primitive types (undefined, null, boolean, number) are copied inline.
+    /// Convert any value to a Rust `String` (JS `String(value)` semantics).
+    pub fn to_rust_string(&self) -> Result<String> {
+        self.to_js_string()?.to_rust_string()
+    }
+
+    /// Create a second handle to the same value. Pointer types get a new
+    /// engine handle; primitives are copied inline.
     pub fn duplicate(&self) -> Value<'rt> {
         if is_pointer_kind(self.raw.kind) {
-            let raw = unsafe { hermes__Value__Clone(self.rt, &self.raw) };
-            Value {
-                raw,
-                rt: self.rt,
-                _marker: PhantomData,
+            let raw = unsafe { hermes__Value__Clone(self.rt.raw, &self.raw) };
+            if let Err(e) = check_error(self.rt.raw) {
+                panic!("rusty_hermes: failed to clone a JS value handle: {e}");
             }
+            Value { raw, rt: self.rt }
         } else {
-            // Primitives have no pointer — just copy the raw bits.
             Value {
                 raw: self.raw,
                 rt: self.rt,
-                _marker: PhantomData,
             }
         }
     }
@@ -445,14 +358,32 @@ impl<'rt> Value<'rt> {
 
     // -- comparison ------------------------------------------------------------
 
+    /// JS `===`. Values from different runtimes are never equal.
     pub fn strict_equals(&self, other: &Value<'rt>) -> bool {
-        unsafe { hermes__Value__StrictEquals(self.rt, &self.raw, &other.raw) }
+        if self.raw.kind != other.raw.kind {
+            return false;
+        }
+        match self.raw.kind {
+            HermesValueKind_Undefined | HermesValueKind_Null => true,
+            HermesValueKind_Boolean => self.as_bool() == other.as_bool(),
+            HermesValueKind_Number => self.as_number() == other.as_number(),
+            _ => {
+                if !std::ptr::eq(self.rt.raw, other.rt.raw) {
+                    return false;
+                }
+                let eq = unsafe { hermes__Value__StrictEquals(self.rt.raw, &self.raw, &other.raw) };
+                unsafe { crate::error::discard_pending_error(self.rt.raw) };
+                eq
+            }
+        }
     }
 
     /// Get the unique ID for this value (Hermes-specific).
     /// Only meaningful for pointer types (string, object, symbol, bigint).
     pub fn unique_id(&self) -> u64 {
-        unsafe { hermes__Value__GetUniqueID(self.rt, &self.raw) }
+        let id = unsafe { hermes__Value__GetUniqueID(self.rt.raw, &self.raw) };
+        unsafe { crate::error::discard_pending_error(self.rt.raw) };
+        id
     }
 }
 
@@ -477,4 +408,21 @@ impl std::fmt::Debug for Value<'_> {
             ValueKind::BigInt => write!(f, "Value(bigint)"),
         }
     }
+}
+
+/// Clone a pointer handle of the given kind, panicking on out-of-memory.
+pub(crate) fn clone_pv(
+    rt: &Runtime,
+    kind: i32,
+    pv: *mut std::ffi::c_void,
+) -> *mut std::ffi::c_void {
+    let raw = HermesValue {
+        kind,
+        data: HermesValueData { pointer: pv },
+    };
+    let cloned = unsafe { hermes__Value__Clone(rt.raw, &raw) };
+    if let Err(e) = check_error(rt.raw) {
+        panic!("rusty_hermes: failed to clone a JS handle: {e}");
+    }
+    unsafe { cloned.data.pointer }
 }

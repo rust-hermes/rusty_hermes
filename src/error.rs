@@ -4,87 +4,115 @@ use libhermes_sys::*;
 
 use crate::value::is_pointer_kind;
 
-unsafe extern "C" {
-    fn free(ptr: *mut std::ffi::c_void);
-}
-
 /// Check the runtime for a pending error and return it as `Err` if present.
 ///
-/// The C layer stores JS exceptions in `pending_js_error` and native C++
-/// exceptions in `pending_error_message`.  We drain both to fully reset
-/// the error state.
+/// The C layer records a thrown JS value plus a message (and stack when
+/// available) for JS exceptions, and a message only for native failures. We
+/// drain all of it, so the error state is fully reset, and retain the thrown
+/// value as the runtime's last exception.
 pub(crate) fn check_error(rt: *mut HermesRt) -> Result<()> {
     unsafe {
         if !hermes__Runtime__HasPendingError(rt) {
             return Ok(());
         }
 
-        // 1. Drain the native error message (strdup'd, caller frees).
-        let c_msg = hermes__Runtime__GetAndClearErrorMessage(rt);
-
-        // 2. Drain the JS error value and try to extract a message.
+        let message = take_c_string(hermes__Runtime__GetAndClearErrorMessage(rt));
+        let stack = take_c_string(hermes__Runtime__GetAndClearErrorStack(rt));
         let mut err_val = hermes__Runtime__GetAndClearError(rt);
-        let js_msg = extract_error_message(rt, &err_val);
-        // Release pointer-typed error values.
-        if is_pointer_kind(err_val.kind) {
-            hermes__Value__Release(&mut err_val);
+
+        let message = match message {
+            Some(m) => m,
+            None if err_val.kind == HermesValueKind_String => {
+                crate::string::pv_to_rust_string_lossy(rt, err_val.data.pointer)
+            }
+            None => "unknown error".to_string(),
+        };
+        let name = if err_val.kind == HermesValueKind_Object {
+            read_string_property(rt, err_val.data.pointer, "name")
+        } else {
+            None
+        };
+
+        if err_val.kind != HermesValueKind_Undefined {
+            // Ownership of any pointer moves into the runtime.
+            hermes__Runtime__SetLastException(rt, &mut err_val);
         }
 
-        // Prefer the native message (more descriptive for Error objects).
-        if !c_msg.is_null() {
-            let s = std::ffi::CStr::from_ptr(c_msg)
-                .to_string_lossy()
-                .into_owned();
-            free(c_msg as *mut _);
-            return Err(Error::JsException(s));
-        }
-        if !js_msg.is_empty() {
-            return Err(Error::JsException(js_msg));
-        }
-        Err(Error::JsException("unknown error".into()))
+        Err(Error::JsException {
+            message,
+            name,
+            stack,
+        })
     }
 }
 
-/// Try to get a human-readable message from a JS error value.
-///
-/// Handles: string values (direct), Error objects (.message property),
-/// and falls back to empty string for other types.
-unsafe fn extract_error_message(rt: *mut HermesRt, val: &HermesValue) -> String {
+/// Take ownership of a C string allocated by the binding, or `None` if null.
+unsafe fn take_c_string(ptr: *mut std::os::raw::c_char) -> Option<String> {
+    if ptr.is_null() {
+        return None;
+    }
     unsafe {
-        use crate::string::pv_to_rust_string_lossy;
+        let s = std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned();
+        hermes__Free(ptr.cast());
+        Some(s)
+    }
+}
 
-        match val.kind {
-            HermesValueKind_String => pv_to_rust_string_lossy(rt, val.data.pointer),
-            HermesValueKind_Object => {
-                // Try to read the .message property from Error objects.
-                let key = b"message";
-                let key_pv = hermes__String__CreateFromUtf8(rt, key.as_ptr(), key.len());
-                let msg_val = hermes__Object__GetProperty__String(rt, val.data.pointer, key_pv);
-                hermes__String__Release(key_pv);
-                if msg_val.kind == HermesValueKind_String {
-                    let s = pv_to_rust_string_lossy(rt, msg_val.data.pointer);
-                    let mut mv = msg_val;
-                    hermes__Value__Release(&mut mv);
-                    s
-                } else {
-                    // Release if it was a pointer type, then return empty.
-                    if is_pointer_kind(msg_val.kind) {
-                        let mut mv = msg_val;
-                        hermes__Value__Release(&mut mv);
-                    }
-                    String::new()
-                }
-            }
-            _ => String::new(),
+/// Read a string-valued property from an object, swallowing any error the
+/// read itself raises (a throwing getter must not poison the runtime).
+unsafe fn read_string_property(
+    rt: *mut HermesRt,
+    obj: *const std::ffi::c_void,
+    key: &str,
+) -> Option<String> {
+    unsafe {
+        let key_pv = hermes__String__CreateFromUtf8(rt, key.as_ptr(), key.len());
+        if key_pv.is_null() {
+            discard_pending_error(rt);
+            return None;
+        }
+        let mut val = hermes__Object__GetProperty__String(rt, obj, key_pv);
+        hermes__String__Release(key_pv);
+        if hermes__Runtime__HasPendingError(rt) {
+            discard_pending_error(rt);
+            return None;
+        }
+        let out = if val.kind == HermesValueKind_String {
+            Some(crate::string::pv_to_rust_string_lossy(rt, val.data.pointer))
+        } else {
+            None
+        };
+        if is_pointer_kind(val.kind) {
+            hermes__Value__Release(&mut val);
+        }
+        out
+    }
+}
+
+/// Drop a pending error without reporting it.
+pub(crate) unsafe fn discard_pending_error(rt: *mut HermesRt) {
+    unsafe {
+        hermes__Free(hermes__Runtime__GetAndClearErrorMessage(rt).cast());
+        hermes__Free(hermes__Runtime__GetAndClearErrorStack(rt).cast());
+        let mut v = hermes__Runtime__GetAndClearError(rt);
+        if is_pointer_kind(v.kind) {
+            hermes__Value__Release(&mut v);
         }
     }
 }
 
 /// Error type for Hermes operations.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     /// A JavaScript exception was thrown.
-    JsException(String),
+    JsException {
+        /// The error message, or `String(value)` for non-Error throws.
+        message: String,
+        /// The `name` property of the thrown object (`"TypeError"`, ...), if any.
+        name: Option<String>,
+        /// The JS stack trace, if available.
+        stack: Option<String>,
+    },
     /// Type conversion error (e.g. tried to get a number from a string value).
     TypeError {
         expected: &'static str,
@@ -94,10 +122,53 @@ pub enum Error {
     RuntimeError(String),
 }
 
+impl Error {
+    /// Create a [`Error::JsException`] with just a message.
+    pub fn js(message: impl Into<String>) -> Self {
+        Error::JsException {
+            message: message.into(),
+            name: None,
+            stack: None,
+        }
+    }
+
+    /// Create a [`Error::JsException`] with a message and an error class name.
+    pub fn js_named(name: impl Into<String>, message: impl Into<String>) -> Self {
+        Error::JsException {
+            message: message.into(),
+            name: Some(name.into()),
+            stack: None,
+        }
+    }
+
+    /// The JS error class and message this error should be thrown as when it
+    /// crosses into JavaScript (for example from a host function).
+    pub fn js_class_and_message(&self) -> (JsErrorKind, String) {
+        match self {
+            Error::JsException { message, name, .. } => (
+                name.as_deref()
+                    .and_then(JsErrorKind::from_name)
+                    .unwrap_or(JsErrorKind::Error),
+                message.clone(),
+            ),
+            Error::TypeError { expected, got } => (
+                JsErrorKind::TypeError,
+                format!("expected {expected}, got {got}"),
+            ),
+            Error::RuntimeError(msg) => (JsErrorKind::Error, msg.clone()),
+        }
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::JsException(msg) => write!(f, "JavaScript exception: {msg}"),
+            Error::JsException { message, name, .. } => match name {
+                Some(name) if !message.starts_with(name.as_str()) => {
+                    write!(f, "JavaScript exception: {name}: {message}")
+                }
+                _ => write!(f, "JavaScript exception: {message}"),
+            },
             Error::TypeError { expected, got } => {
                 write!(f, "type error: expected {expected}, got {got}")
             }
@@ -107,6 +178,18 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+impl From<String> for Error {
+    fn from(msg: String) -> Self {
+        Error::RuntimeError(msg)
+    }
+}
+
+impl From<&str> for Error {
+    fn from(msg: &str) -> Self {
+        Error::RuntimeError(msg.to_string())
+    }
+}
 
 /// The standard JavaScript error types, for
 /// [`Runtime::create_error`](crate::Runtime::create_error).
@@ -131,6 +214,33 @@ impl JsErrorKind {
             JsErrorKind::SyntaxError => HermesErrorKind_SyntaxError,
             JsErrorKind::TypeError => HermesErrorKind_TypeError,
             JsErrorKind::URIError => HermesErrorKind_URIError,
+        }
+    }
+
+    /// Map a JS error class name (`"TypeError"`) to a kind.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "Error" => JsErrorKind::Error,
+            "EvalError" => JsErrorKind::EvalError,
+            "RangeError" => JsErrorKind::RangeError,
+            "ReferenceError" => JsErrorKind::ReferenceError,
+            "SyntaxError" => JsErrorKind::SyntaxError,
+            "TypeError" => JsErrorKind::TypeError,
+            "URIError" => JsErrorKind::URIError,
+            _ => return None,
+        })
+    }
+
+    /// The JS class name for this kind.
+    pub fn name(self) -> &'static str {
+        match self {
+            JsErrorKind::Error => "Error",
+            JsErrorKind::EvalError => "EvalError",
+            JsErrorKind::RangeError => "RangeError",
+            JsErrorKind::ReferenceError => "ReferenceError",
+            JsErrorKind::SyntaxError => "SyntaxError",
+            JsErrorKind::TypeError => "TypeError",
+            JsErrorKind::URIError => "URIError",
         }
     }
 }
