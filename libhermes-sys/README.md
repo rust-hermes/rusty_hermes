@@ -24,7 +24,7 @@ unsafe {
         rt,
         script.as_ptr(),
         script.len(),
-        url.as_ptr() as *const i8,
+        url.as_ptr().cast(),
         url.len(),
     );
 
@@ -35,23 +35,41 @@ unsafe {
 }
 ```
 
+## Error model
+
+No C++ exception ever crosses the boundary. A function that can fail records
+the failure on the runtime and returns a sentinel (`undefined`, null, `false`
+or `0`). After any fallible call, check `hermes__Runtime__HasPendingError` and
+drain the error with `hermes__Runtime__GetAndClearError` (the thrown JS
+value), `hermes__Runtime__GetAndClearErrorMessage` and
+`hermes__Runtime__GetAndClearErrorStack` (allocated strings, free them with
+`hermes__Free`).
+
+Host function and host object callbacks report errors the other way round:
+set a pending error with `hermes__Runtime__SetPendingErrorValue` or
+`hermes__Runtime__SetPendingErrorMessage` and return `undefined`; the binding
+throws it into JavaScript as a real exception.
+
 ## API surface
 
-- **Runtime** — create (default/custom config), delete, evaluate JS, evaluate with source map, drain microtasks, queue microtask, get global object, parse JSON, description, inspectable, register/unregister for profiling, load segment, reset timezone cache
-- **RuntimeConfig** — eval, Proxy, Intl, microtask queue, generators, block scoping, HermesInternal, max registers, JIT (enable/force/threshold/memory limit), async generators, bytecode warmup percent, randomize memory layout
+- **Runtime** — create (default/custom config), delete, evaluate JS or bytecode, evaluate with source map, drain microtasks, queue microtask, get global object, parse JSON, description, inspectable, register/unregister for profiling, load segment, reset timezone cache, last thrown exception
+- **RuntimeConfig** — engine defaults via `hermes__RuntimeConfig__Default`; eval, Proxy, Intl, generators, block scoping, HermesInternal, max registers, JIT, async generators, bytecode warmup, randomize memory layout, idle-time GC, GC heap sizes and name, GC stats
+- **GC** — collect garbage, heap info, heap snapshot (needs the `memory-instrumentation` feature)
+- **Interrupts** — thread-safe interrupt handle, time limits
 - **PreparedJavaScript** — prepare, evaluate, delete
-- **Scope** — push/pop handle scopes
-- **String** — create from UTF-8/ASCII, convert to UTF-8, equality, unique ID, release
-- **PropNameID** — create from string/UTF-8/ASCII/symbol, convert to UTF-8, equality, unique ID, release
-- **Object** — create, get/set/has/delete property (string, PropNameID, and Value keys), property names, type checks, instanceof, external memory pressure, NativeState (has/get/set), HostObject (create/get/is), prototype (create/get/set), unique ID, release
-- **Array** — create, size, get/set by index, release
-- **ArrayBuffer** — create, size, data pointer
+- **String / PropNameID** — create from UTF-8/ASCII/String/Symbol, single-pass UTF-8 conversion, equality, unique ID, release
+- **Object** — create, get/set/has/delete property (string, PropNameID, and Value keys), property names, type checks, instanceof, external memory pressure, NativeState, HostObject (with guarded accessors), prototypes, unique ID, release
+- **Array / ArrayBuffer / TypedArray** — create, size, get/set by index, push, data pointer, detached check, MutableBuffer, Uint8Array views with bounds checks
 - **Function** — call (with/without this), call as constructor, create from host function, is host function, release
-- **Value** — release, strict equality, to string, clone, unique ID
-- **Symbol** — to string, equality, unique ID, release
-- **BigInt** — create from i64/u64, type checks, truncate to u64, get i64, to string, equality, unique ID, release
-- **WeakObject** — create, lock, release
-- **Hermes-specific** — bytecode check/version/sanity/prefetch/epilogue, time limits (watch/unwatch/trigger), sampling profiler (enable/disable/dump), code coverage profiler (enable/disable/query), fatal handler, unique IDs for all pointer types
+- **Value / Symbol / BigInt / WeakObject** — release, strict equality, to string, clone, unique ID, BigInt conversions, weak references
+- **Hermes-specific** — bytecode check/version/sanity/prefetch/epilogue, sampling profiler, code coverage profiler, fatal handler
+- **Event loop control** — install/clear a control, run or free scheduled tasks
+
+## Features
+
+- `hermes-debug` — build the engine as a Debug build with assertions (also `HERMES_DEBUG=1`).
+- `intl` — enable ECMA-402 Intl (Apple platforms only).
+- `memory-instrumentation` — enable heap snapshots.
 
 ## Installation
 

@@ -14,6 +14,7 @@ unsafe extern "C" fn run_inside_schedule(task: *mut HermesTask, user_data: *mut 
             // Drain the pending error the rejection left behind.
             let msg = hermes__Runtime__GetAndClearErrorMessage(state.rt);
             assert!(!msg.is_null());
+            hermes__Free(msg.cast());
         }
         state.run_result = Some(ok);
         hermes__Task__Delete(task);
@@ -21,31 +22,18 @@ unsafe extern "C" fn run_inside_schedule(task: *mut HermesTask, user_data: *mut 
 }
 
 fn idle_gc_config() -> HermesRuntimeConfig {
-    HermesRuntimeConfig {
-        enable_eval: true,
-        es6_proxy: true,
-        intl: true,
-        microtask_queue: true,
-        enable_generator: true,
-        enable_block_scoping: false,
-        enable_hermes_internal: true,
-        enable_hermes_internal_test_methods: false,
-        max_num_registers: 128 * 1024,
-        enable_jit: false,
-        force_jit: false,
-        jit_threshold: 1 << 5,
-        jit_memory_limit: 32 << 20,
-        enable_async_generators: false,
-        bytecode_warmup_percent: 0,
-        randomize_memory_layout: false,
-        idle_time_gc: true,
-    }
+    let mut cfg = std::mem::MaybeUninit::<HermesRuntimeConfig>::uninit();
+    unsafe { hermes__RuntimeConfig__Default(cfg.as_mut_ptr()) };
+    let mut cfg = unsafe { cfg.assume_init() };
+    cfg.idle_time_gc = true;
+    cfg
 }
 
 #[test]
 fn task_cannot_run_inside_schedule_callback() {
     unsafe {
         let rt = hermes__Runtime__NewWithConfig(&idle_gc_config());
+        assert!(!rt.is_null());
         let mut state = State {
             rt,
             run_result: None,

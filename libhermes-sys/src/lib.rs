@@ -4,6 +4,16 @@
 //! C++ API. Pointer types (String, Object, etc.) are represented as opaque
 //! `*mut c_void` handles that must be explicitly released.
 //!
+//! # Error model
+//!
+//! No C++ exception ever crosses the boundary. A function that can fail
+//! records the failure on the runtime and returns a sentinel (`undefined`,
+//! null, `false`, or `0`). After any fallible call, check
+//! [`hermes__Runtime__HasPendingError`] and drain the error with
+//! [`hermes__Runtime__GetAndClearError`],
+//! [`hermes__Runtime__GetAndClearErrorMessage`] and
+//! [`hermes__Runtime__GetAndClearErrorStack`].
+//!
 //! # Example
 //!
 //! ```rust,no_run
@@ -20,7 +30,7 @@
 //!             rt,
 //!             script.as_ptr(),
 //!             script.len(),
-//!             url.as_ptr() as *const i8,
+//!             url.as_ptr().cast(),
 //!             url.len(),
 //!         );
 //!
@@ -34,6 +44,7 @@
 
 #![allow(non_upper_case_globals)]
 
+use std::ffi::c_void;
 use std::os::raw::c_char;
 
 /// Opaque runtime handle.
@@ -57,6 +68,12 @@ pub struct HermesMutableBuffer {
 /// Opaque handle to a task scheduled by the runtime via the event loop control.
 #[repr(C)]
 pub struct HermesTask {
+    _private: [u8; 0],
+}
+
+/// Opaque, thread-safe handle used to interrupt a running runtime.
+#[repr(C)]
+pub struct HermesInterruptHandle {
     _private: [u8; 0],
 }
 
@@ -95,16 +112,16 @@ pub struct HermesValue {
 pub union HermesValueData {
     pub boolean: bool,
     pub number: f64,
-    pub pointer: *mut std::ffi::c_void,
+    pub pointer: *mut c_void,
 }
 
-/// Runtime configuration options.
+/// Runtime configuration options. Obtain the engine defaults with
+/// [`hermes__RuntimeConfig__Default`] and override what you need.
 #[repr(C)]
 pub struct HermesRuntimeConfig {
     pub enable_eval: bool,
     pub es6_proxy: bool,
     pub intl: bool,
-    pub microtask_queue: bool,
     pub enable_generator: bool,
     pub enable_block_scoping: bool,
     pub enable_hermes_internal: bool,
@@ -118,95 +135,143 @@ pub struct HermesRuntimeConfig {
     pub bytecode_warmup_percent: u32,
     pub randomize_memory_layout: bool,
     pub idle_time_gc: bool,
+    /// Initial GC heap size in bytes; 0 means the Hermes default.
+    pub gc_init_heap_size: usize,
+    /// Maximum GC heap size in bytes; 0 means the Hermes default.
+    pub gc_max_heap_size: usize,
+    /// Optional GC name (borrowed for the duration of the call), or null.
+    pub gc_name: *const c_char,
+    pub gc_name_len: usize,
+    pub gc_should_record_stats: bool,
 }
 
 /// Fatal handler callback signature.
 pub type HermesFatalHandler = unsafe extern "C" fn(msg: *const u8, len: usize);
 
-/// Host function callback signature.
+/// Host function callback signature. Returns an owned `HermesValue`. To raise
+/// a JS exception, set a pending error on the runtime and return undefined.
 pub type HermesHostFunctionCallback = unsafe extern "C" fn(
     rt: *mut HermesRt,
     this_val: *const HermesValue,
     args: *const HermesValue,
     arg_count: usize,
-    user_data: *mut std::ffi::c_void,
+    user_data: *mut c_void,
 ) -> HermesValue;
 
-/// Called when a host function's closure is garbage collected.
-pub type HermesHostFunctionFinalizer = unsafe extern "C" fn(user_data: *mut std::ffi::c_void);
+/// Called when a host function's closure is garbage collected. The binding
+/// owns `user_data` from the moment `hermes__Function__CreateFromHostFunction`
+/// is called: on failure the finalizer has already run when null is returned.
+pub type HermesHostFunctionFinalizer = unsafe extern "C" fn(user_data: *mut c_void);
 
 /// HostObject get callback. `name` is a borrowed PropNameID.
 pub type HermesHostObjectGetCallback = unsafe extern "C" fn(
     rt: *mut HermesRt,
-    name: *const std::ffi::c_void,
-    user_data: *mut std::ffi::c_void,
+    name: *const c_void,
+    user_data: *mut c_void,
 ) -> HermesValue;
 
 /// HostObject set callback. `name` and `value` are borrowed.
 pub type HermesHostObjectSetCallback = unsafe extern "C" fn(
     rt: *mut HermesRt,
-    name: *const std::ffi::c_void,
+    name: *const c_void,
     value: *const HermesValue,
-    user_data: *mut std::ffi::c_void,
+    user_data: *mut c_void,
 );
 
 /// HostObject getPropertyNames callback.
-/// Returns a malloc'd array of owned PropNameID pointers.
-/// Sets `*out_count` to the number of entries.
-pub type HermesHostObjectGetPropertyNamesCallback =
-    unsafe extern "C" fn(
-        rt: *mut HermesRt,
-        out_count: *mut usize,
-        user_data: *mut std::ffi::c_void,
-    ) -> *mut *mut std::ffi::c_void;
+/// Returns an array of owned PropNameID pointers allocated with
+/// [`hermes__Alloc`] (or null when `*out_count` is 0). The binding frees it.
+pub type HermesHostObjectGetPropertyNamesCallback = unsafe extern "C" fn(
+    rt: *mut HermesRt,
+    out_count: *mut usize,
+    user_data: *mut c_void,
+) -> *mut *mut c_void;
 
-/// Called when a HostObject is garbage collected.
-pub type HermesHostObjectFinalizer = unsafe extern "C" fn(user_data: *mut std::ffi::c_void);
+/// Called when a HostObject is garbage collected. Same ownership rule as
+/// [`HermesHostFunctionFinalizer`].
+pub type HermesHostObjectFinalizer = unsafe extern "C" fn(user_data: *mut c_void);
 
 /// Called when NativeState is released.
-pub type HermesNativeStateFinalizer = unsafe extern "C" fn(data: *mut std::ffi::c_void);
+pub type HermesNativeStateFinalizer = unsafe extern "C" fn(data: *mut c_void);
 
 /// Event loop control: schedule a task. Takes ownership of `task`, which must
 /// eventually be run with `hermes__Task__Run` and/or freed with
 /// `hermes__Task__Delete`. May be called from any thread.
 pub type HermesScheduleTaskCallback =
-    unsafe extern "C" fn(task: *mut HermesTask, user_data: *mut std::ffi::c_void);
+    unsafe extern "C" fn(task: *mut HermesTask, user_data: *mut c_void);
 
 /// Event loop control: register a task queue source and return its ID.
 pub type HermesRegisterTaskQueueSourceCallback =
-    unsafe extern "C" fn(user_data: *mut std::ffi::c_void) -> u64;
+    unsafe extern "C" fn(user_data: *mut c_void) -> u64;
 
 /// Event loop control: unregister a task queue source.
 pub type HermesUnregisterTaskQueueSourceCallback =
-    unsafe extern "C" fn(source_id: u64, user_data: *mut std::ffi::c_void);
+    unsafe extern "C" fn(source_id: u64, user_data: *mut c_void);
 
 /// Called when an event loop control is released.
-pub type HermesEventLoopControlFinalizer = unsafe extern "C" fn(user_data: *mut std::ffi::c_void);
+pub type HermesEventLoopControlFinalizer = unsafe extern "C" fn(user_data: *mut c_void);
+
+/// Heap info callback: invoked once per `(key, value)` entry.
+pub type HermesHeapInfoCallback =
+    unsafe extern "C" fn(key: *const c_char, key_len: usize, value: i64, user_data: *mut c_void);
 
 unsafe extern "C" {
+    // -----------------------------------------------------------------------
+    // Memory helpers
+    // -----------------------------------------------------------------------
+
+    /// Allocate a buffer the binding will free (for `GetPropertyNames`).
+    pub fn hermes__Alloc(size: usize) -> *mut c_void;
+    /// Free a buffer returned by this library.
+    pub fn hermes__Free(ptr: *mut c_void);
+
+    // -----------------------------------------------------------------------
+    // Runtime configuration
+    // -----------------------------------------------------------------------
+
+    /// Fill `out` with the engine's default configuration.
+    pub fn hermes__RuntimeConfig__Default(out: *mut HermesRuntimeConfig);
+
     // -----------------------------------------------------------------------
     // Runtime lifecycle
     // -----------------------------------------------------------------------
 
+    /// Returns null if the runtime could not be created.
     pub fn hermes__Runtime__New() -> *mut HermesRt;
+    /// Returns null if the runtime could not be created.
     pub fn hermes__Runtime__NewWithConfig(cfg: *const HermesRuntimeConfig) -> *mut HermesRt;
     pub fn hermes__Runtime__Delete(rt: *mut HermesRt);
 
     pub fn hermes__Runtime__HasPendingError(rt: *const HermesRt) -> bool;
+    /// Returns the pending thrown JS value (owned), or undefined.
     pub fn hermes__Runtime__GetAndClearError(rt: *mut HermesRt) -> HermesValue;
-    /// Returns a malloc'd C string the caller must free, or null.
-    pub fn hermes__Runtime__GetAndClearErrorMessage(rt: *mut HermesRt) -> *const c_char;
+    /// Returns an allocated C string the caller must `hermes__Free`, or null.
+    pub fn hermes__Runtime__GetAndClearErrorMessage(rt: *mut HermesRt) -> *mut c_char;
+    /// Returns an allocated C string the caller must `hermes__Free`, or null.
+    pub fn hermes__Runtime__GetAndClearErrorStack(rt: *mut HermesRt) -> *mut c_char;
 
-    /// Set a pending error message on the runtime (for trampoline error propagation).
+    /// Set a pending error message on the runtime (copied).
     pub fn hermes__Runtime__SetPendingErrorMessage(rt: *mut HermesRt, msg: *const u8, len: usize);
+    /// Set a pending thrown JS value. Takes ownership of `val`.
+    pub fn hermes__Runtime__SetPendingErrorValue(rt: *mut HermesRt, val: *mut HermesValue);
 
-    pub fn hermes__Runtime__Global(rt: *mut HermesRt) -> *mut std::ffi::c_void;
+    /// Retain `val` (ownership transferred) as the last thrown exception.
+    pub fn hermes__Runtime__SetLastException(rt: *mut HermesRt, val: *mut HermesValue);
+    /// Take the last thrown exception (owned). Returns false if none.
+    pub fn hermes__Runtime__TakeLastException(rt: *mut HermesRt, out: *mut HermesValue) -> bool;
+    pub fn hermes__Runtime__HasLastException(rt: *const HermesRt) -> bool;
+
+    /// Returns null on failure.
+    pub fn hermes__Runtime__Global(rt: *mut HermesRt) -> *mut c_void;
 
     pub fn hermes__Runtime__Description(
         rt: *mut HermesRt,
         buf: *mut c_char,
         buf_len: usize,
     ) -> usize;
+    /// Allocated description (free with `hermes__Free`), or null.
+    pub fn hermes__Runtime__DescriptionAlloc(rt: *mut HermesRt, out_len: *mut usize)
+    -> *mut c_char;
 
     pub fn hermes__Runtime__IsInspectable(rt: *mut HermesRt) -> bool;
 
@@ -225,10 +290,7 @@ unsafe extern "C" {
     /// Returns: 1 = drained, 0 = more work, -1 = error.
     pub fn hermes__Runtime__DrainMicrotasks(rt: *mut HermesRt, max_hint: i32) -> i32;
 
-    pub fn hermes__Runtime__QueueMicrotask(
-        rt: *mut HermesRt,
-        func: *const std::ffi::c_void,
-    ) -> bool;
+    pub fn hermes__Runtime__QueueMicrotask(rt: *mut HermesRt, func: *const c_void) -> bool;
 
     pub fn hermes__Runtime__CreateValueFromJsonUtf8(
         rt: *mut HermesRt,
@@ -266,11 +328,11 @@ unsafe extern "C" {
     pub fn hermes__PreparedJavaScript__Delete(prepared: *mut HermesPreparedJs);
 
     // -----------------------------------------------------------------------
-    // Scope
+    // Scope (a no-op on Hermes; kept for JSI completeness)
     // -----------------------------------------------------------------------
 
-    pub fn hermes__Scope__New(rt: *mut HermesRt) -> *mut std::ffi::c_void;
-    pub fn hermes__Scope__Delete(scope: *mut std::ffi::c_void);
+    pub fn hermes__Scope__New(rt: *mut HermesRt) -> *mut c_void;
+    pub fn hermes__Scope__Delete(scope: *mut c_void);
 
     // -----------------------------------------------------------------------
     // String
@@ -280,28 +342,36 @@ unsafe extern "C" {
         rt: *mut HermesRt,
         utf8: *const u8,
         len: usize,
-    ) -> *mut std::ffi::c_void;
+    ) -> *mut c_void;
 
     pub fn hermes__String__CreateFromAscii(
         rt: *mut HermesRt,
         ascii: *const c_char,
         len: usize,
-    ) -> *mut std::ffi::c_void;
+    ) -> *mut c_void;
 
     pub fn hermes__String__ToUtf8(
         rt: *mut HermesRt,
-        str: *const std::ffi::c_void,
+        str: *const c_void,
         buf: *mut c_char,
         buf_len: usize,
     ) -> usize;
 
+    /// Single-pass conversion. Returns an allocated buffer (free with
+    /// `hermes__Free`) and writes its length, or null on failure.
+    pub fn hermes__String__ToUtf8Alloc(
+        rt: *mut HermesRt,
+        str: *const c_void,
+        out_len: *mut usize,
+    ) -> *mut c_char;
+
     pub fn hermes__String__StrictEquals(
         rt: *mut HermesRt,
-        a: *const std::ffi::c_void,
-        b: *const std::ffi::c_void,
+        a: *const c_void,
+        b: *const c_void,
     ) -> bool;
 
-    pub fn hermes__String__Release(pv: *mut std::ffi::c_void);
+    pub fn hermes__String__Release(pv: *mut c_void);
 
     // -----------------------------------------------------------------------
     // PropNameID
@@ -311,232 +381,250 @@ unsafe extern "C" {
         rt: *mut HermesRt,
         str: *const c_char,
         len: usize,
-    ) -> *mut std::ffi::c_void;
+    ) -> *mut c_void;
 
     pub fn hermes__PropNameID__ForUtf8(
         rt: *mut HermesRt,
         utf8: *const u8,
         len: usize,
-    ) -> *mut std::ffi::c_void;
+    ) -> *mut c_void;
 
-    pub fn hermes__PropNameID__ForString(
-        rt: *mut HermesRt,
-        str: *const std::ffi::c_void,
-    ) -> *mut std::ffi::c_void;
+    pub fn hermes__PropNameID__ForString(rt: *mut HermesRt, str: *const c_void) -> *mut c_void;
 
-    pub fn hermes__PropNameID__ForSymbol(
-        rt: *mut HermesRt,
-        sym: *const std::ffi::c_void,
-    ) -> *mut std::ffi::c_void;
+    pub fn hermes__PropNameID__ForSymbol(rt: *mut HermesRt, sym: *const c_void) -> *mut c_void;
 
     pub fn hermes__PropNameID__ToUtf8(
         rt: *mut HermesRt,
-        pni: *const std::ffi::c_void,
+        pni: *const c_void,
         buf: *mut c_char,
         buf_len: usize,
     ) -> usize;
 
+    pub fn hermes__PropNameID__ToUtf8Alloc(
+        rt: *mut HermesRt,
+        pni: *const c_void,
+        out_len: *mut usize,
+    ) -> *mut c_char;
+
     pub fn hermes__PropNameID__Equals(
         rt: *mut HermesRt,
-        a: *const std::ffi::c_void,
-        b: *const std::ffi::c_void,
+        a: *const c_void,
+        b: *const c_void,
     ) -> bool;
 
-    pub fn hermes__PropNameID__Release(pv: *mut std::ffi::c_void);
+    pub fn hermes__PropNameID__Release(pv: *mut c_void);
 
     // -----------------------------------------------------------------------
     // Object
     // -----------------------------------------------------------------------
 
-    pub fn hermes__Object__New(rt: *mut HermesRt) -> *mut std::ffi::c_void;
+    pub fn hermes__Object__New(rt: *mut HermesRt) -> *mut c_void;
 
     pub fn hermes__Object__GetProperty__String(
         rt: *mut HermesRt,
-        obj: *const std::ffi::c_void,
-        name: *const std::ffi::c_void,
+        obj: *const c_void,
+        name: *const c_void,
     ) -> HermesValue;
 
     pub fn hermes__Object__GetProperty__PropNameID(
         rt: *mut HermesRt,
-        obj: *const std::ffi::c_void,
-        name: *const std::ffi::c_void,
+        obj: *const c_void,
+        name: *const c_void,
     ) -> HermesValue;
 
     pub fn hermes__Object__SetProperty__String(
         rt: *mut HermesRt,
-        obj: *const std::ffi::c_void,
-        name: *const std::ffi::c_void,
+        obj: *const c_void,
+        name: *const c_void,
         val: *const HermesValue,
     ) -> bool;
 
     pub fn hermes__Object__SetProperty__PropNameID(
         rt: *mut HermesRt,
-        obj: *const std::ffi::c_void,
-        name: *const std::ffi::c_void,
+        obj: *const c_void,
+        name: *const c_void,
         val: *const HermesValue,
     ) -> bool;
 
+    /// Writes the answer to `out`; returns false on error.
     pub fn hermes__Object__HasProperty__String(
         rt: *mut HermesRt,
-        obj: *const std::ffi::c_void,
-        name: *const std::ffi::c_void,
+        obj: *const c_void,
+        name: *const c_void,
+        out: *mut bool,
     ) -> bool;
 
+    /// Writes the answer to `out`; returns false on error.
     pub fn hermes__Object__HasProperty__PropNameID(
         rt: *mut HermesRt,
-        obj: *const std::ffi::c_void,
-        name: *const std::ffi::c_void,
+        obj: *const c_void,
+        name: *const c_void,
+        out: *mut bool,
     ) -> bool;
 
-    pub fn hermes__Object__GetPropertyNames(
-        rt: *mut HermesRt,
-        obj: *const std::ffi::c_void,
-    ) -> *mut std::ffi::c_void;
+    pub fn hermes__Object__GetPropertyNames(rt: *mut HermesRt, obj: *const c_void) -> *mut c_void;
 
-    pub fn hermes__Object__IsArray(rt: *mut HermesRt, obj: *const std::ffi::c_void) -> bool;
+    pub fn hermes__Object__IsArray(rt: *mut HermesRt, obj: *const c_void) -> bool;
 
-    pub fn hermes__Object__IsFunction(rt: *mut HermesRt, obj: *const std::ffi::c_void) -> bool;
+    pub fn hermes__Object__IsFunction(rt: *mut HermesRt, obj: *const c_void) -> bool;
 
-    pub fn hermes__Object__IsArrayBuffer(rt: *mut HermesRt, obj: *const std::ffi::c_void) -> bool;
+    pub fn hermes__Object__IsArrayBuffer(rt: *mut HermesRt, obj: *const c_void) -> bool;
 
     pub fn hermes__Object__StrictEquals(
         rt: *mut HermesRt,
-        a: *const std::ffi::c_void,
-        b: *const std::ffi::c_void,
+        a: *const c_void,
+        b: *const c_void,
     ) -> bool;
 
+    /// Writes the answer to `out`; returns false on error.
     pub fn hermes__Object__InstanceOf(
         rt: *mut HermesRt,
-        obj: *const std::ffi::c_void,
-        func: *const std::ffi::c_void,
+        obj: *const c_void,
+        func: *const c_void,
+        out: *mut bool,
     ) -> bool;
 
     pub fn hermes__Object__SetExternalMemoryPressure(
         rt: *mut HermesRt,
-        obj: *const std::ffi::c_void,
+        obj: *const c_void,
         amount: usize,
-    );
+    ) -> bool;
 
-    pub fn hermes__Object__HasNativeState(rt: *mut HermesRt, obj: *const std::ffi::c_void) -> bool;
+    pub fn hermes__Object__HasNativeState(rt: *mut HermesRt, obj: *const c_void) -> bool;
 
-    pub fn hermes__Object__GetNativeState(
-        rt: *mut HermesRt,
-        obj: *const std::ffi::c_void,
-    ) -> *mut std::ffi::c_void;
+    /// Returns the data pointer, or null if the object has no native state.
+    pub fn hermes__Object__GetNativeState(rt: *mut HermesRt, obj: *const c_void) -> *mut c_void;
 
     pub fn hermes__Object__SetNativeState(
         rt: *mut HermesRt,
-        obj: *const std::ffi::c_void,
-        data: *mut std::ffi::c_void,
+        obj: *const c_void,
+        data: *mut c_void,
         finalizer: HermesNativeStateFinalizer,
-    );
+    ) -> bool;
 
+    /// `set_cb` and `get_names_cb` may be `None`, in which case the JSI
+    /// defaults apply.
     pub fn hermes__Object__CreateFromHostObject(
         rt: *mut HermesRt,
         get_cb: HermesHostObjectGetCallback,
-        set_cb: HermesHostObjectSetCallback,
-        get_names_cb: HermesHostObjectGetPropertyNamesCallback,
-        user_data: *mut std::ffi::c_void,
-        finalizer: HermesHostObjectFinalizer,
-    ) -> *mut std::ffi::c_void;
+        set_cb: Option<HermesHostObjectSetCallback>,
+        get_names_cb: Option<HermesHostObjectGetPropertyNamesCallback>,
+        user_data: *mut c_void,
+        finalizer: Option<HermesHostObjectFinalizer>,
+    ) -> *mut c_void;
 
-    pub fn hermes__Object__GetHostObject(
+    /// Returns the user_data pointer, or null if `obj` is not a host object
+    /// created through this binding.
+    pub fn hermes__Object__GetHostObject(rt: *mut HermesRt, obj: *const c_void) -> *mut c_void;
+
+    pub fn hermes__Object__IsHostObject(rt: *mut HermesRt, obj: *const c_void) -> bool;
+
+    /// Returns the user_data pointer only if `obj` is a host object whose get
+    /// callback is exactly `expected_get_cb`; otherwise null.
+    pub fn hermes__Object__GetHostObjectIf(
         rt: *mut HermesRt,
-        obj: *const std::ffi::c_void,
-    ) -> *mut std::ffi::c_void;
+        obj: *const c_void,
+        expected_get_cb: HermesHostObjectGetCallback,
+    ) -> *mut c_void;
 
-    pub fn hermes__Object__IsHostObject(rt: *mut HermesRt, obj: *const std::ffi::c_void) -> bool;
+    /// Returns the native state data pointer only if it was attached with
+    /// exactly `expected_finalizer`; otherwise null.
+    pub fn hermes__Object__GetNativeStateIf(
+        rt: *mut HermesRt,
+        obj: *const c_void,
+        expected_finalizer: HermesNativeStateFinalizer,
+    ) -> *mut c_void;
 
     // Delete property
     pub fn hermes__Object__DeleteProperty__String(
         rt: *mut HermesRt,
-        obj: *const std::ffi::c_void,
-        name: *const std::ffi::c_void,
+        obj: *const c_void,
+        name: *const c_void,
     ) -> bool;
 
     pub fn hermes__Object__DeleteProperty__PropNameID(
         rt: *mut HermesRt,
-        obj: *const std::ffi::c_void,
-        name: *const std::ffi::c_void,
+        obj: *const c_void,
+        name: *const c_void,
     ) -> bool;
 
     pub fn hermes__Object__DeleteProperty__Value(
         rt: *mut HermesRt,
-        obj: *const std::ffi::c_void,
+        obj: *const c_void,
         name: *const HermesValue,
     ) -> bool;
 
     // Computed property access (Value key)
     pub fn hermes__Object__GetProperty__Value(
         rt: *mut HermesRt,
-        obj: *const std::ffi::c_void,
+        obj: *const c_void,
         name: *const HermesValue,
     ) -> HermesValue;
 
     pub fn hermes__Object__SetProperty__Value(
         rt: *mut HermesRt,
-        obj: *const std::ffi::c_void,
+        obj: *const c_void,
         name: *const HermesValue,
         val: *const HermesValue,
     ) -> bool;
 
+    /// Writes the answer to `out`; returns false on error.
     pub fn hermes__Object__HasProperty__Value(
         rt: *mut HermesRt,
-        obj: *const std::ffi::c_void,
+        obj: *const c_void,
         name: *const HermesValue,
+        out: *mut bool,
     ) -> bool;
 
     // Prototype operations
     pub fn hermes__Object__CreateWithPrototype(
         rt: *mut HermesRt,
         prototype: *const HermesValue,
-    ) -> *mut std::ffi::c_void;
+    ) -> *mut c_void;
 
     pub fn hermes__Object__SetPrototype(
         rt: *mut HermesRt,
-        obj: *const std::ffi::c_void,
+        obj: *const c_void,
         prototype: *const HermesValue,
     ) -> bool;
 
-    pub fn hermes__Object__GetPrototype(
-        rt: *mut HermesRt,
-        obj: *const std::ffi::c_void,
-    ) -> HermesValue;
+    pub fn hermes__Object__GetPrototype(rt: *mut HermesRt, obj: *const c_void) -> HermesValue;
 
-    pub fn hermes__Object__Release(pv: *mut std::ffi::c_void);
+    pub fn hermes__Object__Release(pv: *mut c_void);
 
     // -----------------------------------------------------------------------
     // Array
     // -----------------------------------------------------------------------
 
-    pub fn hermes__Array__New(rt: *mut HermesRt, length: usize) -> *mut std::ffi::c_void;
+    pub fn hermes__Array__New(rt: *mut HermesRt, length: usize) -> *mut c_void;
 
-    pub fn hermes__Array__Size(rt: *mut HermesRt, arr: *const std::ffi::c_void) -> usize;
+    /// Writes the length to `out`; returns false on error.
+    pub fn hermes__Array__Size(rt: *mut HermesRt, arr: *const c_void, out: *mut usize) -> bool;
 
     pub fn hermes__Array__GetValueAtIndex(
         rt: *mut HermesRt,
-        arr: *const std::ffi::c_void,
+        arr: *const c_void,
         index: usize,
     ) -> HermesValue;
 
     pub fn hermes__Array__SetValueAtIndex(
         rt: *mut HermesRt,
-        arr: *const std::ffi::c_void,
+        arr: *const c_void,
         index: usize,
         val: *const HermesValue,
     ) -> bool;
 
-    pub fn hermes__Array__Release(pv: *mut std::ffi::c_void);
+    pub fn hermes__Array__Release(pv: *mut c_void);
 
     // -----------------------------------------------------------------------
     // ArrayBuffer
     // -----------------------------------------------------------------------
 
-    pub fn hermes__ArrayBuffer__New(rt: *mut HermesRt, size: usize) -> *mut std::ffi::c_void;
+    pub fn hermes__ArrayBuffer__New(rt: *mut HermesRt, size: usize) -> *mut c_void;
 
-    pub fn hermes__ArrayBuffer__Size(rt: *mut HermesRt, buf: *const std::ffi::c_void) -> usize;
+    pub fn hermes__ArrayBuffer__Size(rt: *mut HermesRt, buf: *const c_void) -> usize;
 
-    pub fn hermes__ArrayBuffer__Data(rt: *mut HermesRt, buf: *const std::ffi::c_void) -> *mut u8;
+    pub fn hermes__ArrayBuffer__Data(rt: *mut HermesRt, buf: *const c_void) -> *mut u8;
 
     // -----------------------------------------------------------------------
     // Function
@@ -544,7 +632,7 @@ unsafe extern "C" {
 
     pub fn hermes__Function__Call(
         rt: *mut HermesRt,
-        func: *const std::ffi::c_void,
+        func: *const c_void,
         this_val: *const HermesValue,
         args: *const HermesValue,
         argc: usize,
@@ -552,26 +640,23 @@ unsafe extern "C" {
 
     pub fn hermes__Function__CallAsConstructor(
         rt: *mut HermesRt,
-        func: *const std::ffi::c_void,
+        func: *const c_void,
         args: *const HermesValue,
         argc: usize,
     ) -> HermesValue;
 
     pub fn hermes__Function__CreateFromHostFunction(
         rt: *mut HermesRt,
-        name: *const std::ffi::c_void,
+        name: *const c_void,
         param_count: u32,
         callback: HermesHostFunctionCallback,
-        user_data: *mut std::ffi::c_void,
-        finalizer: HermesHostFunctionFinalizer,
-    ) -> *mut std::ffi::c_void;
+        user_data: *mut c_void,
+        finalizer: Option<HermesHostFunctionFinalizer>,
+    ) -> *mut c_void;
 
-    pub fn hermes__Function__IsHostFunction(
-        rt: *mut HermesRt,
-        func: *const std::ffi::c_void,
-    ) -> bool;
+    pub fn hermes__Function__IsHostFunction(rt: *mut HermesRt, func: *const c_void) -> bool;
 
-    pub fn hermes__Function__Release(pv: *mut std::ffi::c_void);
+    pub fn hermes__Function__Release(pv: *mut c_void);
 
     // -----------------------------------------------------------------------
     // Value
@@ -585,10 +670,7 @@ unsafe extern "C" {
         b: *const HermesValue,
     ) -> bool;
 
-    pub fn hermes__Value__ToString(
-        rt: *mut HermesRt,
-        val: *const HermesValue,
-    ) -> *mut std::ffi::c_void;
+    pub fn hermes__Value__ToString(rt: *mut HermesRt, val: *const HermesValue) -> *mut c_void;
 
     pub fn hermes__Value__Clone(rt: *mut HermesRt, val: *const HermesValue) -> HermesValue;
 
@@ -596,61 +678,55 @@ unsafe extern "C" {
     // Symbol
     // -----------------------------------------------------------------------
 
-    pub fn hermes__Symbol__ToString(
-        rt: *mut HermesRt,
-        sym: *const std::ffi::c_void,
-    ) -> *mut std::ffi::c_void;
+    pub fn hermes__Symbol__ToString(rt: *mut HermesRt, sym: *const c_void) -> *mut c_void;
 
     pub fn hermes__Symbol__StrictEquals(
         rt: *mut HermesRt,
-        a: *const std::ffi::c_void,
-        b: *const std::ffi::c_void,
+        a: *const c_void,
+        b: *const c_void,
     ) -> bool;
 
-    pub fn hermes__Symbol__Release(pv: *mut std::ffi::c_void);
+    pub fn hermes__Symbol__Release(pv: *mut c_void);
 
     // -----------------------------------------------------------------------
     // BigInt
     // -----------------------------------------------------------------------
 
-    pub fn hermes__BigInt__FromInt64(rt: *mut HermesRt, val: i64) -> *mut std::ffi::c_void;
+    pub fn hermes__BigInt__FromInt64(rt: *mut HermesRt, val: i64) -> *mut c_void;
 
-    pub fn hermes__BigInt__FromUint64(rt: *mut HermesRt, val: u64) -> *mut std::ffi::c_void;
+    pub fn hermes__BigInt__FromUint64(rt: *mut HermesRt, val: u64) -> *mut c_void;
 
-    pub fn hermes__BigInt__IsInt64(rt: *mut HermesRt, bi: *const std::ffi::c_void) -> bool;
+    pub fn hermes__BigInt__IsInt64(rt: *mut HermesRt, bi: *const c_void) -> bool;
 
-    pub fn hermes__BigInt__IsUint64(rt: *mut HermesRt, bi: *const std::ffi::c_void) -> bool;
+    pub fn hermes__BigInt__IsUint64(rt: *mut HermesRt, bi: *const c_void) -> bool;
 
-    pub fn hermes__BigInt__Truncate(rt: *mut HermesRt, bi: *const std::ffi::c_void) -> u64;
+    pub fn hermes__BigInt__Truncate(rt: *mut HermesRt, bi: *const c_void) -> u64;
 
-    pub fn hermes__BigInt__GetInt64(rt: *mut HermesRt, bi: *const std::ffi::c_void) -> i64;
+    pub fn hermes__BigInt__GetInt64(rt: *mut HermesRt, bi: *const c_void) -> i64;
 
     pub fn hermes__BigInt__ToString(
         rt: *mut HermesRt,
-        bi: *const std::ffi::c_void,
+        bi: *const c_void,
         radix: i32,
-    ) -> *mut std::ffi::c_void;
+    ) -> *mut c_void;
 
     pub fn hermes__BigInt__StrictEquals(
         rt: *mut HermesRt,
-        a: *const std::ffi::c_void,
-        b: *const std::ffi::c_void,
+        a: *const c_void,
+        b: *const c_void,
     ) -> bool;
 
-    pub fn hermes__BigInt__Release(pv: *mut std::ffi::c_void);
+    pub fn hermes__BigInt__Release(pv: *mut c_void);
 
     // -----------------------------------------------------------------------
     // WeakObject
     // -----------------------------------------------------------------------
 
-    pub fn hermes__WeakObject__Create(
-        rt: *mut HermesRt,
-        obj: *const std::ffi::c_void,
-    ) -> *mut std::ffi::c_void;
+    pub fn hermes__WeakObject__Create(rt: *mut HermesRt, obj: *const c_void) -> *mut c_void;
 
-    pub fn hermes__WeakObject__Lock(rt: *mut HermesRt, wo: *const std::ffi::c_void) -> HermesValue;
+    pub fn hermes__WeakObject__Lock(rt: *mut HermesRt, wo: *const c_void) -> HermesValue;
 
-    pub fn hermes__WeakObject__Release(pv: *mut std::ffi::c_void);
+    pub fn hermes__WeakObject__Release(pv: *mut c_void);
 
     // -----------------------------------------------------------------------
     // HermesRuntime-specific
@@ -666,13 +742,19 @@ unsafe extern "C" {
     pub fn hermes__Runtime__UnwatchTimeLimit(rt: *mut HermesRt);
     pub fn hermes__Runtime__AsyncTriggerTimeout(rt: *mut HermesRt);
 
+    /// Thread-safe interrupt handle. Triggering after the runtime was deleted
+    /// is a no-op that returns false.
+    pub fn hermes__Runtime__CreateInterruptHandle(rt: *mut HermesRt) -> *mut HermesInterruptHandle;
+    pub fn hermes__InterruptHandle__TriggerTimeout(handle: *mut HermesInterruptHandle) -> bool;
+    pub fn hermes__InterruptHandle__Delete(handle: *mut HermesInterruptHandle);
+
     // Sampling profiler
     pub fn hermes__EnableSamplingProfiler();
     pub fn hermes__DisableSamplingProfiler();
     pub fn hermes__DumpSampledTraceToFile(filename: *const c_char);
 
     // Fatal handler
-    pub fn hermes__SetFatalHandler(handler: HermesFatalHandler);
+    pub fn hermes__SetFatalHandler(handler: Option<HermesFatalHandler>);
 
     // Bytecode epilogue
     pub fn hermes__GetBytecodeEpilogue(
@@ -699,20 +781,38 @@ unsafe extern "C" {
     ) -> bool;
 
     // Unique IDs
-    pub fn hermes__Object__GetUniqueID(rt: *mut HermesRt, obj: *const std::ffi::c_void) -> u64;
-
-    pub fn hermes__String__GetUniqueID(rt: *mut HermesRt, str: *const std::ffi::c_void) -> u64;
-
-    pub fn hermes__Symbol__GetUniqueID(rt: *mut HermesRt, sym: *const std::ffi::c_void) -> u64;
-
-    pub fn hermes__BigInt__GetUniqueID(rt: *mut HermesRt, bi: *const std::ffi::c_void) -> u64;
-
-    pub fn hermes__PropNameID__GetUniqueID(rt: *mut HermesRt, pni: *const std::ffi::c_void) -> u64;
-
+    pub fn hermes__Object__GetUniqueID(rt: *mut HermesRt, obj: *const c_void) -> u64;
+    pub fn hermes__String__GetUniqueID(rt: *mut HermesRt, str: *const c_void) -> u64;
+    pub fn hermes__Symbol__GetUniqueID(rt: *mut HermesRt, sym: *const c_void) -> u64;
+    pub fn hermes__BigInt__GetUniqueID(rt: *mut HermesRt, bi: *const c_void) -> u64;
+    pub fn hermes__PropNameID__GetUniqueID(rt: *mut HermesRt, pni: *const c_void) -> u64;
     pub fn hermes__Value__GetUniqueID(rt: *mut HermesRt, val: *const HermesValue) -> u64;
 
     // Reset timezone cache
     pub fn hermes__Runtime__ResetTimezoneCache(rt: *mut HermesRt);
+
+    // -----------------------------------------------------------------------
+    // GC instrumentation
+    // -----------------------------------------------------------------------
+
+    pub fn hermes__Runtime__CollectGarbage(
+        rt: *mut HermesRt,
+        cause: *const c_char,
+        cause_len: usize,
+    ) -> bool;
+
+    pub fn hermes__Runtime__GetHeapInfo(
+        rt: *mut HermesRt,
+        include_expensive: bool,
+        cb: HermesHeapInfoCallback,
+        user_data: *mut c_void,
+    ) -> bool;
+
+    pub fn hermes__Runtime__CreateSnapshotToFile(
+        rt: *mut HermesRt,
+        path: *const c_char,
+        path_len: usize,
+    ) -> bool;
 
     // -----------------------------------------------------------------------
     // Errors
@@ -723,8 +823,8 @@ unsafe extern "C" {
     pub fn hermes__Runtime__CreateError(
         rt: *mut HermesRt,
         kind: i32,
-        message: *const std::ffi::c_void,
-    ) -> *mut std::ffi::c_void;
+        message: *const c_void,
+    ) -> *mut c_void;
 
     // -----------------------------------------------------------------------
     // String / Value / Array / ArrayBuffer additions
@@ -733,7 +833,7 @@ unsafe extern "C" {
     /// Length of the string in UTF-16 code units (JS `str.length`).
     pub fn hermes__String__Length(
         rt: *mut HermesRt,
-        str: *const std::ffi::c_void,
+        str: *const c_void,
         out_len: *mut usize,
     ) -> bool;
 
@@ -743,7 +843,7 @@ unsafe extern "C" {
     /// Append values to the array (JS `arr.push(...)`). Writes the new length.
     pub fn hermes__Array__Push(
         rt: *mut HermesRt,
-        arr: *const std::ffi::c_void,
+        arr: *const c_void,
         vals: *const HermesValue,
         count: usize,
         out_len: *mut usize,
@@ -751,14 +851,14 @@ unsafe extern "C" {
 
     pub fn hermes__ArrayBuffer__IsDetached(
         rt: *mut HermesRt,
-        buf: *const std::ffi::c_void,
+        buf: *const c_void,
         out_detached: *mut bool,
     ) -> bool;
 
     /// Returns the MutableBuffer backing an external ArrayBuffer, or null.
     pub fn hermes__ArrayBuffer__TryGetMutableBuffer(
         rt: *mut HermesRt,
-        buf: *const std::ffi::c_void,
+        buf: *const c_void,
     ) -> *mut HermesMutableBuffer;
 
     pub fn hermes__MutableBuffer__Size(buf: *const HermesMutableBuffer) -> usize;
@@ -769,37 +869,34 @@ unsafe extern "C" {
     // TypedArray / Uint8Array (both are Objects; release with Object release)
     // -----------------------------------------------------------------------
 
-    pub fn hermes__Object__IsTypedArray(rt: *mut HermesRt, obj: *const std::ffi::c_void) -> bool;
-    pub fn hermes__Object__IsUint8Array(rt: *mut HermesRt, obj: *const std::ffi::c_void) -> bool;
+    pub fn hermes__Object__IsTypedArray(rt: *mut HermesRt, obj: *const c_void) -> bool;
+    pub fn hermes__Object__IsUint8Array(rt: *mut HermesRt, obj: *const c_void) -> bool;
 
     /// Returns an ArrayBuffer, or null on failure.
-    pub fn hermes__TypedArray__Buffer(
-        rt: *mut HermesRt,
-        ta: *const std::ffi::c_void,
-    ) -> *mut std::ffi::c_void;
+    pub fn hermes__TypedArray__Buffer(rt: *mut HermesRt, ta: *const c_void) -> *mut c_void;
     pub fn hermes__TypedArray__ByteOffset(
         rt: *mut HermesRt,
-        ta: *const std::ffi::c_void,
+        ta: *const c_void,
         out: *mut usize,
     ) -> bool;
     pub fn hermes__TypedArray__ByteLength(
         rt: *mut HermesRt,
-        ta: *const std::ffi::c_void,
+        ta: *const c_void,
         out: *mut usize,
     ) -> bool;
     pub fn hermes__TypedArray__Length(
         rt: *mut HermesRt,
-        ta: *const std::ffi::c_void,
+        ta: *const c_void,
         out: *mut usize,
     ) -> bool;
 
-    pub fn hermes__Uint8Array__New(rt: *mut HermesRt, length: usize) -> *mut std::ffi::c_void;
+    pub fn hermes__Uint8Array__New(rt: *mut HermesRt, length: usize) -> *mut c_void;
     pub fn hermes__Uint8Array__NewWithBuffer(
         rt: *mut HermesRt,
-        buf: *const std::ffi::c_void,
+        buf: *const c_void,
         offset: usize,
         length: usize,
-    ) -> *mut std::ffi::c_void;
+    ) -> *mut c_void;
 
     // -----------------------------------------------------------------------
     // Event loop control
@@ -812,7 +909,7 @@ unsafe extern "C" {
         schedule_cb: HermesScheduleTaskCallback,
         register_cb: Option<HermesRegisterTaskQueueSourceCallback>,
         unregister_cb: Option<HermesUnregisterTaskQueueSourceCallback>,
-        user_data: *mut std::ffi::c_void,
+        user_data: *mut c_void,
         finalizer: Option<HermesEventLoopControlFinalizer>,
     ) -> bool;
 

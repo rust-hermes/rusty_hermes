@@ -1,5 +1,11 @@
 // Stable C bindings for Hermes JavaScript engine (rusty_v8 style).
 // This header declares a flat extern "C" API wrapping the JSI C++ interface.
+//
+// Error model: every function that can fail records the failure on the
+// runtime (a pending JS value and/or a pending message plus optional stack)
+// and returns a sentinel (undefined / NULL / false). Callers must check
+// hermes__Runtime__HasPendingError after any fallible call and drain it with
+// the GetAndClear* functions. No C++ exception ever crosses this boundary.
 
 #ifndef HERMES_BINDING_HPP
 #define HERMES_BINDING_HPP
@@ -39,8 +45,10 @@ struct HermesValue {
 };
 
 // HostFunction callback signature.
-// Returns a HermesValue. On error, the callback should set the runtime's
-// pending error state via hermes__Runtime__SetError and return undefined.
+// Returns an OWNED HermesValue. To raise a JS exception, set a pending error
+// on the runtime (hermes__Runtime__SetPendingErrorValue or
+// hermes__Runtime__SetPendingErrorMessage) and return undefined; the binding
+// converts it into a thrown JS exception.
 typedef struct HermesValue (*HermesHostFunctionCallback)(
     HermesRt* rt,
     const struct HermesValue* this_val,
@@ -48,10 +56,12 @@ typedef struct HermesValue (*HermesHostFunctionCallback)(
     size_t arg_count,
     void* user_data);
 
-// Called when the host function is garbage collected.
+// Called when the host function is garbage collected. The binding owns
+// user_data from the moment CreateFromHostFunction is called: on failure the
+// finalizer has already run by the time NULL is returned.
 typedef void (*HermesHostFunctionFinalizer)(void* user_data);
 
-// HostObject callback signatures.
+// HostObject callback signatures. The same pending-error convention applies.
 typedef struct HermesValue (*HermesHostObjectGetCallback)(
     HermesRt* rt,
     const void* name,  // borrowed PropNameID
@@ -63,14 +73,14 @@ typedef void (*HermesHostObjectSetCallback)(
     const struct HermesValue* value,
     void* user_data);
 
-// Returns a malloc'd array of owned PropNameID pointers.
-// Sets *out_count to the number of entries.
-// The returned array must be freed with free().
+// Returns an array of owned PropNameID pointers allocated with
+// hermes__Alloc (or NULL when *out_count is 0). The binding frees it.
 typedef void** (*HermesHostObjectGetPropertyNamesCallback)(
     HermesRt* rt,
     size_t* out_count,
     void* user_data);
 
+// Same ownership rule as HermesHostFunctionFinalizer.
 typedef void (*HermesHostObjectFinalizer)(void* user_data);
 
 // NativeState finalizer.
@@ -85,6 +95,9 @@ typedef struct HermesMutableBuffer HermesMutableBuffer;
 // Opaque handle to a task scheduled by the runtime via the event loop control.
 typedef struct HermesTask HermesTask;
 
+// Opaque, thread-safe handle used to interrupt a running runtime.
+typedef struct HermesInterruptHandle HermesInterruptHandle;
+
 // Event loop control callbacks (mirror jsi IEventLoopControl).
 // The schedule callback takes ownership of the task: it must eventually run
 // it with hermes__Task__Run and/or free it with hermes__Task__Delete.
@@ -94,6 +107,13 @@ typedef void (*HermesUnregisterTaskQueueSourceCallback)(
     uint64_t source_id,
     void* user_data);
 typedef void (*HermesEventLoopControlFinalizer)(void* user_data);
+
+// Heap info callback: invoked once per (key, value) entry.
+typedef void (*HermesHeapInfoCallback)(
+    const char* key,
+    size_t key_len,
+    int64_t value,
+    void* user_data);
 
 // Standard JS error types, for hermes__Runtime__CreateError.
 enum HermesErrorKind {
@@ -114,7 +134,6 @@ struct HermesRuntimeConfig {
   bool enable_eval;
   bool es6_proxy;
   bool intl;
-  bool microtask_queue;
   bool enable_generator;
   bool enable_block_scoping;
   bool enable_hermes_internal;
@@ -128,10 +147,27 @@ struct HermesRuntimeConfig {
   unsigned bytecode_warmup_percent;
   bool randomize_memory_layout;
   bool idle_time_gc;
+  // GC configuration. A size of 0 means "Hermes default".
+  size_t gc_init_heap_size;
+  size_t gc_max_heap_size;
+  const char* gc_name; // may be NULL; borrowed for the duration of the call
+  size_t gc_name_len;
+  bool gc_should_record_stats;
 };
+
+// Fill `out` with the engine's default configuration.
+void hermes__RuntimeConfig__Default(struct HermesRuntimeConfig* out);
 
 // Fatal handler callback signature.
 typedef void (*HermesFatalHandler)(const char* msg, size_t len);
+
+// ---------------------------------------------------------------------------
+// Memory helpers (pair every buffer returned by this library with
+// hermes__Free; pass buffers into it allocated with hermes__Alloc).
+// ---------------------------------------------------------------------------
+
+void* hermes__Alloc(size_t size);
+void hermes__Free(void* ptr);
 
 // ---------------------------------------------------------------------------
 // Runtime lifecycle
@@ -143,14 +179,35 @@ void hermes__Runtime__Delete(HermesRt* rt);
 
 // Exception state
 bool hermes__Runtime__HasPendingError(const HermesRt* rt);
+// Returns the pending thrown JS value (owned), or undefined if none.
 struct HermesValue hermes__Runtime__GetAndClearError(HermesRt* rt);
-const char* hermes__Runtime__GetAndClearErrorMessage(HermesRt* rt);
+// Returns the pending message (allocated, free with hermes__Free), or NULL.
+char* hermes__Runtime__GetAndClearErrorMessage(HermesRt* rt);
+// Returns the pending JS stack (allocated, free with hermes__Free), or NULL.
+char* hermes__Runtime__GetAndClearErrorStack(HermesRt* rt);
+// Set a pending native error message (copied).
+void hermes__Runtime__SetPendingErrorMessage(
+    HermesRt* rt,
+    const char* msg,
+    size_t len);
+// Set a pending thrown JS value. Takes ownership of `val`.
+void hermes__Runtime__SetPendingErrorValue(
+    HermesRt* rt,
+    struct HermesValue* val);
 
-// Global object (returns Object PointerValue*)
+// Last exception: the most recently drained thrown value, retained so the
+// embedder can inspect it after an error was reported.
+void hermes__Runtime__SetLastException(HermesRt* rt, struct HermesValue* val);
+bool hermes__Runtime__TakeLastException(HermesRt* rt, struct HermesValue* out);
+bool hermes__Runtime__HasLastException(const HermesRt* rt);
+
+// Global object (returns Object PointerValue*, or NULL on failure).
 void* hermes__Runtime__Global(HermesRt* rt);
 
 // Runtime info
 size_t hermes__Runtime__Description(HermesRt* rt, char* buf, size_t buf_len);
+// Allocated description (free with hermes__Free). NULL on failure.
+char* hermes__Runtime__DescriptionAlloc(HermesRt* rt, size_t* out_len);
 bool hermes__Runtime__IsInspectable(HermesRt* rt);
 
 // ---------------------------------------------------------------------------
@@ -204,7 +261,7 @@ struct HermesValue hermes__Runtime__EvaluatePreparedJavaScript(
 void hermes__PreparedJavaScript__Delete(HermesPreparedJs* prepared);
 
 // ---------------------------------------------------------------------------
-// Scope
+// Scope (a no-op on Hermes; kept for JSI completeness)
 // ---------------------------------------------------------------------------
 
 void* hermes__Scope__New(HermesRt* rt);
@@ -232,6 +289,13 @@ size_t hermes__String__ToUtf8(
     char* buf,
     size_t buf_len);
 
+// Single-pass conversion: returns an allocated UTF-8 buffer (free with
+// hermes__Free) and writes its length, or NULL on failure.
+char* hermes__String__ToUtf8Alloc(
+    HermesRt* rt,
+    const void* str,
+    size_t* out_len);
+
 bool hermes__String__StrictEquals(
     HermesRt* rt,
     const void* a,
@@ -256,6 +320,11 @@ size_t hermes__PropNameID__ToUtf8(
     const void* pni,
     char* buf,
     size_t buf_len);
+
+char* hermes__PropNameID__ToUtf8Alloc(
+    HermesRt* rt,
+    const void* pni,
+    size_t* out_len);
 
 bool hermes__PropNameID__Equals(
     HermesRt* rt,
@@ -292,15 +361,19 @@ bool hermes__Object__SetProperty__PropNameID(
     const void* name,
     const struct HermesValue* val);
 
+// Property existence checks write the answer to *out and return false on
+// error (with a pending error).
 bool hermes__Object__HasProperty__String(
     HermesRt* rt,
     const void* obj,
-    const void* name);
+    const void* name,
+    bool* out);
 
 bool hermes__Object__HasProperty__PropNameID(
     HermesRt* rt,
     const void* obj,
-    const void* name);
+    const void* name,
+    bool* out);
 
 void* hermes__Object__GetPropertyNames(HermesRt* rt, const void* obj);
 
@@ -316,23 +389,26 @@ bool hermes__Object__StrictEquals(
 bool hermes__Object__InstanceOf(
     HermesRt* rt,
     const void* obj,
-    const void* func);
+    const void* func,
+    bool* out);
 
-void hermes__Object__SetExternalMemoryPressure(
+bool hermes__Object__SetExternalMemoryPressure(
     HermesRt* rt,
     const void* obj,
     size_t amount);
 
 // NativeState
 bool hermes__Object__HasNativeState(HermesRt* rt, const void* obj);
+// Returns the data pointer, or NULL if the object has no native state.
 void* hermes__Object__GetNativeState(HermesRt* rt, const void* obj);
-void hermes__Object__SetNativeState(
+bool hermes__Object__SetNativeState(
     HermesRt* rt,
     const void* obj,
     void* data,
     HermesNativeStateFinalizer finalizer);
 
-// HostObject
+// HostObject. `set_cb` and `get_names_cb` may be NULL, in which case the JSI
+// defaults apply (assignment throws a TypeError; no enumerable names).
 void* hermes__Object__CreateFromHostObject(
     HermesRt* rt,
     HermesHostObjectGetCallback get_cb,
@@ -340,8 +416,23 @@ void* hermes__Object__CreateFromHostObject(
     HermesHostObjectGetPropertyNamesCallback get_names_cb,
     void* user_data,
     HermesHostObjectFinalizer finalizer);
+// Returns the user_data pointer, or NULL if `obj` is not a host object
+// created through this binding.
 void* hermes__Object__GetHostObject(HermesRt* rt, const void* obj);
 bool hermes__Object__IsHostObject(HermesRt* rt, const void* obj);
+// Returns the user_data pointer only if `obj` is a host object created
+// through this binding with exactly `expected_get_cb` as its get callback.
+// Lets a safe wrapper recognise its own host objects without guessing.
+void* hermes__Object__GetHostObjectIf(
+    HermesRt* rt,
+    const void* obj,
+    HermesHostObjectGetCallback expected_get_cb);
+// Returns the native state data pointer only if it was attached with exactly
+// `expected_finalizer`.
+void* hermes__Object__GetNativeStateIf(
+    HermesRt* rt,
+    const void* obj,
+    HermesNativeStateFinalizer expected_finalizer);
 
 // Delete property
 bool hermes__Object__DeleteProperty__String(
@@ -374,7 +465,8 @@ bool hermes__Object__SetProperty__Value(
 bool hermes__Object__HasProperty__Value(
     HermesRt* rt,
     const void* obj,
-    const struct HermesValue* name);
+    const struct HermesValue* name,
+    bool* out);
 
 // Prototype operations
 void* hermes__Object__CreateWithPrototype(
@@ -397,7 +489,7 @@ void hermes__Object__Release(void* pv);
 // ---------------------------------------------------------------------------
 
 void* hermes__Array__New(HermesRt* rt, size_t length);
-size_t hermes__Array__Size(HermesRt* rt, const void* arr);
+bool hermes__Array__Size(HermesRt* rt, const void* arr, size_t* out);
 
 struct HermesValue hermes__Array__GetValueAtIndex(
     HermesRt* rt,
@@ -518,6 +610,12 @@ void hermes__Runtime__WatchTimeLimit(HermesRt* rt, uint32_t timeout_ms);
 void hermes__Runtime__UnwatchTimeLimit(HermesRt* rt);
 void hermes__Runtime__AsyncTriggerTimeout(HermesRt* rt);
 
+// Thread-safe interrupt handle. Triggering after the runtime was deleted is
+// a no-op that returns false.
+HermesInterruptHandle* hermes__Runtime__CreateInterruptHandle(HermesRt* rt);
+bool hermes__InterruptHandle__TriggerTimeout(HermesInterruptHandle* handle);
+void hermes__InterruptHandle__Delete(HermesInterruptHandle* handle);
+
 // Sampling profiler
 void hermes__EnableSamplingProfiler(void);
 void hermes__DisableSamplingProfiler(void);
@@ -560,6 +658,26 @@ uint64_t hermes__Value__GetUniqueID(
 
 // Reset timezone cache
 void hermes__Runtime__ResetTimezoneCache(HermesRt* rt);
+
+// ---------------------------------------------------------------------------
+// GC instrumentation
+// ---------------------------------------------------------------------------
+
+bool hermes__Runtime__CollectGarbage(
+    HermesRt* rt,
+    const char* cause,
+    size_t cause_len);
+
+bool hermes__Runtime__GetHeapInfo(
+    HermesRt* rt,
+    bool include_expensive,
+    HermesHeapInfoCallback cb,
+    void* user_data);
+
+bool hermes__Runtime__CreateSnapshotToFile(
+    HermesRt* rt,
+    const char* path,
+    size_t path_len);
 
 // ---------------------------------------------------------------------------
 // Errors
