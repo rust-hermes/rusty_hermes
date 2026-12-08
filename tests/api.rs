@@ -584,8 +584,7 @@ fn watch_time_limit() {
 
 #[test]
 fn drain_microtasks() {
-    let config = RuntimeConfig::builder().microtask_queue(true).build();
-    let rt = Runtime::with_config(config).unwrap();
+    let rt = Runtime::new().unwrap();
     let drained = rt.drain_microtasks().unwrap();
     assert!(drained); // nothing to drain
 }
@@ -754,8 +753,7 @@ fn set_prototype() {
 
 #[test]
 fn queue_microtask() {
-    let config = RuntimeConfig::builder().microtask_queue(true).build();
-    let rt = Runtime::with_config(config).unwrap();
+    let rt = Runtime::new().unwrap();
 
     // Set up a global variable and a function that modifies it
     rt.eval("var result = 0;").unwrap();

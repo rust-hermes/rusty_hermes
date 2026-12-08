@@ -115,7 +115,6 @@ pub mod __private {
 ///
 /// let config = RuntimeConfig::builder()
 ///     .enable_eval(false)
-///     .microtask_queue(true)
 ///     .intl(false)
 ///     .build();
 /// let rt = Runtime::with_config(config).unwrap();
@@ -132,7 +131,7 @@ impl RuntimeConfig {
                 enable_eval: true,
                 es6_proxy: true,
                 intl: true,
-                microtask_queue: false,
+                microtask_queue: true,
                 enable_generator: true,
                 enable_block_scoping: false,
                 enable_hermes_internal: true,
@@ -174,9 +173,10 @@ impl RuntimeConfigBuilder {
         self
     }
 
-    /// Enable the microtask queue. Default: `false`.
-    pub fn microtask_queue(mut self, v: bool) -> Self {
-        self.raw.microtask_queue = v;
+    /// Has no effect: the microtask queue is always enabled, because Hermes no
+    /// longer supports disabling it.
+    #[deprecated(note = "the microtask queue is always enabled")]
+    pub fn microtask_queue(self, _v: bool) -> Self {
         self
     }
 

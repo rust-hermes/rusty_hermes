@@ -11,7 +11,6 @@ use rusty_hermes::{
 fn main() {
     // -- Custom runtime configuration ----------------------------------------
     let config = RuntimeConfig::builder()
-        .microtask_queue(true)
         .enable_eval(false) // disable eval() inside JS
         .build();
     let rt = Runtime::with_config(config).unwrap();

@@ -429,7 +429,8 @@ HermesRt* hermes__Runtime__NewWithConfig(const HermesRuntimeConfig* cfg) {
       .withEnableEval(cfg->enable_eval)
       .withES6Proxy(cfg->es6_proxy)
       .withIntl(cfg->intl)
-      .withMicrotaskQueue(cfg->microtask_queue)
+      // Hermes no longer supports disabling the microtask queue.
+      .withMicrotaskQueue(true)
       .withEnableGenerator(cfg->enable_generator)
       .withES6BlockScoping(cfg->enable_block_scoping)
       .withEnableHermesInternal(cfg->enable_hermes_internal)
