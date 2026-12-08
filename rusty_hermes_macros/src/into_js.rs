@@ -2,13 +2,29 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Data, DeriveInput, Fields};
 
+/// Build generics for `impl<'rt, ...> Trait<'rt> for Type<...>`, adding the
+/// `'rt` lifetime in front of the type's own generics and requiring every type
+/// parameter to implement `bound` (like serde's derives do).
+pub(crate) fn impl_generics_with_rt(input: &DeriveInput, bound: TokenStream) -> syn::Generics {
+    let mut generics = input.generics.clone();
+    for param in generics.params.iter_mut() {
+        if let syn::GenericParam::Type(tp) = param {
+            tp.bounds.push(syn::parse_quote!(#bound));
+        }
+    }
+    generics.params.insert(0, syn::parse_quote!('rt));
+    generics
+}
+
 pub fn expand(input: &DeriveInput) -> TokenStream {
     let name = &input.ident;
-    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+    let generics = impl_generics_with_rt(input, quote!(::rusty_hermes::IntoJs<'rt>));
+    let (impl_generics, _, where_clause) = generics.split_for_impl();
+    let (_, ty_generics, _) = input.generics.split_for_impl();
 
     let body = match &input.data {
-        Data::Struct(data) => expand_struct(name, &data.fields),
-        Data::Enum(data) => expand_enum(name, data),
+        Data::Struct(data) => expand_struct(&data.fields),
+        Data::Enum(data) => expand_enum(data),
         Data::Union(_) => {
             return syn::Error::new_spanned(input, "IntoJs cannot be derived for unions")
                 .to_compile_error();
@@ -16,23 +32,15 @@ pub fn expand(input: &DeriveInput) -> TokenStream {
     };
 
     quote! {
-        impl<'rt> #impl_generics rusty_hermes::IntoJs<'rt> for #name #ty_generics #where_clause {
-            fn into_js(self, rt: &'rt rusty_hermes::Runtime) -> rusty_hermes::Result<rusty_hermes::Value<'rt>> {
+        impl #impl_generics ::rusty_hermes::IntoJs<'rt> for #name #ty_generics #where_clause {
+            fn into_js(self, rt: &'rt ::rusty_hermes::Runtime) -> ::rusty_hermes::Result<::rusty_hermes::Value<'rt>> {
                 #body
-            }
-        }
-
-        impl #impl_generics rusty_hermes::__private::IntoJsRet for #name #ty_generics #where_clause {
-            unsafe fn into_ret(self, rt: *mut libhermes_sys::HermesRt) -> rusty_hermes::Result<libhermes_sys::HermesValue> {
-                let rt_ref = unsafe { rusty_hermes::Runtime::borrow_raw(rt) };
-                let val = rusty_hermes::IntoJs::into_js(self, &rt_ref)?;
-                Ok(val.into_raw())
             }
         }
     }
 }
 
-fn expand_struct(name: &syn::Ident, fields: &Fields) -> TokenStream {
+fn expand_struct(fields: &Fields) -> TokenStream {
     match fields {
         Fields::Named(named) => {
             let field_sets: Vec<_> = named
@@ -42,12 +50,12 @@ fn expand_struct(name: &syn::Ident, fields: &Fields) -> TokenStream {
                     let ident = f.ident.as_ref().unwrap();
                     let key = ident.to_string();
                     quote! {
-                        obj.set(#key, rusty_hermes::IntoJs::into_js(self.#ident, rt)?)?;
+                        obj.set(#key, ::rusty_hermes::IntoJs::into_js(self.#ident, rt)?)?;
                     }
                 })
                 .collect();
             quote! {
-                let obj = rusty_hermes::Object::new(rt);
+                let obj = ::rusty_hermes::Object::new(rt);
                 #(#field_sets)*
                 Ok(obj.into())
             }
@@ -56,7 +64,7 @@ fn expand_struct(name: &syn::Ident, fields: &Fields) -> TokenStream {
             if unnamed.unnamed.len() == 1 {
                 // Newtype struct: transparent
                 quote! {
-                    rusty_hermes::IntoJs::into_js(self.0, rt)
+                    ::rusty_hermes::IntoJs::into_js(self.0, rt)
                 }
             } else {
                 // Tuple struct: array
@@ -67,27 +75,25 @@ fn expand_struct(name: &syn::Ident, fields: &Fields) -> TokenStream {
                     .map(|(i, _)| {
                         let idx = syn::Index::from(i);
                         quote! {
-                            arr.set(#i, rusty_hermes::IntoJs::into_js(self.#idx, rt)?)?;
+                            arr.set(#i, ::rusty_hermes::IntoJs::into_js(self.#idx, rt)?)?;
                         }
                     })
                     .collect();
                 let len = unnamed.unnamed.len();
                 quote! {
-                    let arr = rusty_hermes::Array::new(rt, #len);
+                    let arr = ::rusty_hermes::Array::new(rt, #len)?;
                     #(#sets)*
                     Ok(arr.into())
                 }
             }
         }
         Fields::Unit => {
-            let _ = name;
-            quote! { Ok(rusty_hermes::Value::null()) }
+            quote! { Ok(::rusty_hermes::Value::null(rt)) }
         }
     }
 }
 
-fn expand_enum(name: &syn::Ident, data: &syn::DataEnum) -> TokenStream {
-    let _ = name;
+fn expand_enum(data: &syn::DataEnum) -> TokenStream {
     let arms: Vec<_> = data
         .variants
         .iter()
@@ -98,7 +104,7 @@ fn expand_enum(name: &syn::Ident, data: &syn::DataEnum) -> TokenStream {
                 Fields::Unit => {
                     quote! {
                         Self::#vname => {
-                            Ok(rusty_hermes::IntoJs::into_js(#vname_str.to_string(), rt)?)
+                            ::rusty_hermes::IntoJs::into_js(#vname_str, rt)
                         }
                     }
                 }
@@ -113,16 +119,16 @@ fn expand_enum(name: &syn::Ident, data: &syn::DataEnum) -> TokenStream {
                         .map(|ident| {
                             let key = ident.to_string();
                             quote! {
-                                inner.set(#key, rusty_hermes::IntoJs::into_js(#ident, rt)?)?;
+                                inner.set(#key, ::rusty_hermes::IntoJs::into_js(#ident, rt)?)?;
                             }
                         })
                         .collect();
                     quote! {
                         Self::#vname { #(#field_idents),* } => {
-                            let inner = rusty_hermes::Object::new(rt);
+                            let inner = ::rusty_hermes::Object::new(rt);
                             #(#field_sets)*
-                            let outer = rusty_hermes::Object::new(rt);
-                            outer.set(#vname_str, inner.into())?;
+                            let outer = ::rusty_hermes::Object::new(rt);
+                            outer.set(#vname_str, inner)?;
                             Ok(outer.into())
                         }
                     }
@@ -132,8 +138,8 @@ fn expand_enum(name: &syn::Ident, data: &syn::DataEnum) -> TokenStream {
                         // Newtype variant: {"Variant": value}
                         quote! {
                             Self::#vname(v) => {
-                                let payload = rusty_hermes::IntoJs::into_js(v, rt)?;
-                                let outer = rusty_hermes::Object::new(rt);
+                                let payload = ::rusty_hermes::IntoJs::into_js(v, rt)?;
+                                let outer = ::rusty_hermes::Object::new(rt);
                                 outer.set(#vname_str, payload)?;
                                 Ok(outer.into())
                             }
@@ -150,17 +156,17 @@ fn expand_enum(name: &syn::Ident, data: &syn::DataEnum) -> TokenStream {
                             .enumerate()
                             .map(|(i, f)| {
                                 quote! {
-                                    arr.set(#i, rusty_hermes::IntoJs::into_js(#f, rt)?)?;
+                                    arr.set(#i, ::rusty_hermes::IntoJs::into_js(#f, rt)?)?;
                                 }
                             })
                             .collect();
                         let len = unnamed.unnamed.len();
                         quote! {
                             Self::#vname(#(#field_names),*) => {
-                                let arr = rusty_hermes::Array::new(rt, #len);
+                                let arr = ::rusty_hermes::Array::new(rt, #len)?;
                                 #(#sets)*
-                                let outer = rusty_hermes::Object::new(rt);
-                                outer.set(#vname_str, arr.into())?;
+                                let outer = ::rusty_hermes::Object::new(rt);
+                                outer.set(#vname_str, arr)?;
                                 Ok(outer.into())
                             }
                         }
