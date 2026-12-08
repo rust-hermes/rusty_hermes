@@ -3,12 +3,16 @@
 
 #include "binding.hpp"
 
+#include <hermes/VM/VMExperiments.h>
 #include <hermes/hermes.h>
+#include <jsi/hermes-interfaces.h>
 #include <jsi/jsi.h>
 
 #include <cassert>
 #include <cstring>
+#include <functional>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -56,8 +60,20 @@ class RuntimeAccessor : public jsi::Runtime {
 // HermesRt: opaque runtime wrapper with exception state
 // ---------------------------------------------------------------------------
 
+class CEventLoopControl;
+
 struct HermesRt {
   std::unique_ptr<facebook::hermes::HermesRuntime> runtime;
+
+  // Expires when this HermesRt is destroyed. Scheduled tasks hold a weak_ptr
+  // to it so they can refuse to run against a dead runtime.
+  std::shared_ptr<bool> alive = std::make_shared<bool>(true);
+
+  // Event loop control installed on the runtime, if any. Replaced controls
+  // are retired rather than freed: the runtime may call into a control from
+  // any thread, so they are only freed once the runtime is gone.
+  std::unique_ptr<CEventLoopControl> event_loop;
+  std::vector<std::unique_ptr<CEventLoopControl>> retired_event_loops;
 
   // Pending JS error value (heap-allocated jsi::Value, or nullptr).
   jsi::Value* pending_js_error = nullptr;
@@ -72,9 +88,7 @@ struct HermesRt {
     pending_error_message = nullptr;
   }
 
-  ~HermesRt() {
-    clearError();
-  }
+  ~HermesRt();
 };
 
 // ---------------------------------------------------------------------------
@@ -408,6 +422,68 @@ struct HermesPreparedJs {
   std::shared_ptr<const jsi::PreparedJavaScript> prepared;
 };
 
+struct HermesMutableBuffer {
+  std::shared_ptr<jsi::MutableBuffer> buffer;
+};
+
+struct HermesTask {
+  std::function<void()> fn;
+  HermesRt* owner;
+  std::weak_ptr<bool> owner_alive;
+};
+
+// True on a thread while it is inside a schedule callback, so tasks cannot
+// be run re-entrantly from it.
+static thread_local bool t_in_schedule_callback = false;
+
+// Bridges jsi IEventLoopControl to C callbacks.
+class CEventLoopControl final : public facebook::hermes::IEventLoopControl {
+  HermesRt* hrt_;
+  HermesScheduleTaskCallback schedule_cb_;
+  HermesRegisterTaskQueueSourceCallback register_cb_;
+  HermesUnregisterTaskQueueSourceCallback unregister_cb_;
+  void* user_data_;
+  HermesEventLoopControlFinalizer finalizer_;
+
+ public:
+  CEventLoopControl(HermesRt* hrt,
+                    HermesScheduleTaskCallback schedule_cb,
+                    HermesRegisterTaskQueueSourceCallback register_cb,
+                    HermesUnregisterTaskQueueSourceCallback unregister_cb,
+                    void* user_data,
+                    HermesEventLoopControlFinalizer finalizer)
+      : hrt_(hrt), schedule_cb_(schedule_cb), register_cb_(register_cb),
+        unregister_cb_(unregister_cb), user_data_(user_data),
+        finalizer_(finalizer) {}
+
+  ~CEventLoopControl() {
+    if (finalizer_) finalizer_(user_data_);
+  }
+
+  void scheduleTask(const std::function<void()>& task) override {
+    auto* t = new HermesTask{task, hrt_, hrt_->alive};
+    t_in_schedule_callback = true;
+    schedule_cb_(t, user_data_);
+    t_in_schedule_callback = false;
+  }
+
+  uint64_t registerTaskQueueSource() override {
+    return register_cb_ ? register_cb_(user_data_) : 0;
+  }
+
+  void unregisterTaskQueueSource(uint64_t source_id) override {
+    if (unregister_cb_) unregister_cb_(source_id, user_data_);
+  }
+};
+
+HermesRt::~HermesRt() {
+  clearError();
+  // Destroy the runtime before the event loop control it points to.
+  runtime.reset();
+  event_loop.reset();
+  retired_event_loops.clear();
+}
+
 // ===========================================================================
 // extern "C" implementations
 // ===========================================================================
@@ -442,7 +518,9 @@ HermesRt* hermes__Runtime__NewWithConfig(const HermesRuntimeConfig* cfg) {
       .withJITMemoryLimit(cfg->jit_memory_limit)
       .withEnableAsyncGenerators(cfg->enable_async_generators)
       .withBytecodeWarmupPercent(cfg->bytecode_warmup_percent)
-      .withRandomizeMemoryLayout(cfg->randomize_memory_layout);
+      .withRandomizeMemoryLayout(cfg->randomize_memory_layout)
+      .withVMExperimentFlags(
+          cfg->idle_time_gc ? ::hermes::vm::experiments::IdleTimeGC : 0);
 
   auto hrt = new HermesRt();
   hrt->runtime = facebook::hermes::makeHermesRuntime(builder.build());
@@ -1321,13 +1399,17 @@ void* hermes__ArrayBuffer__New(HermesRt* hrt, size_t size) {
   HERMES_CATCH_PTR(hrt)
 }
 
+// A detached ArrayBuffer reads as empty (as `byteLength` does in JS); Hermes
+// throws for size() and data() on one, which would abort through extern "C".
 size_t hermes__ArrayBuffer__Size(HermesRt* hrt, const void* buf) {
   Borrowed<jsi::ArrayBuffer> ab(buf);
+  if (ab.get().detached(rt(hrt))) return 0;
   return ab.get().size(rt(hrt));
 }
 
 uint8_t* hermes__ArrayBuffer__Data(HermesRt* hrt, const void* buf) {
   Borrowed<jsi::ArrayBuffer> ab(buf);
+  if (ab.get().detached(rt(hrt))) return nullptr;
   return ab.get().data(rt(hrt));
 }
 
@@ -1638,6 +1720,242 @@ uint64_t hermes__Value__GetUniqueID(HermesRt* hrt,
 
 void hermes__Runtime__ResetTimezoneCache(HermesRt* hrt) {
   getIHermes(hrt)->resetTimezoneCache();
+}
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+void* hermes__Runtime__CreateError(
+    HermesRt* hrt,
+    enum HermesErrorKind kind,
+    const void* message) {
+  HERMES_TRY(hrt)
+  Borrowed<jsi::String> msg(message);
+  jsi::Runtime& r = rt(hrt);
+  jsi::Value err;
+  switch (kind) {
+    case HermesErrorKind_Error: err = r.createError(msg.get()); break;
+    case HermesErrorKind_EvalError: err = r.createEvalError(msg.get()); break;
+    case HermesErrorKind_RangeError: err = r.createRangeError(msg.get()); break;
+    case HermesErrorKind_ReferenceError:
+      err = r.createReferenceError(msg.get());
+      break;
+    case HermesErrorKind_SyntaxError:
+      err = r.createSyntaxError(msg.get());
+      break;
+    case HermesErrorKind_TypeError: err = r.createTypeError(msg.get()); break;
+    case HermesErrorKind_URIError: err = r.createURIError(msg.get()); break;
+    default: throw std::invalid_argument("unknown HermesErrorKind");
+  }
+  return steal_pointer(err.getObject(r));
+  HERMES_CATCH_PTR(hrt)
+}
+
+// ---------------------------------------------------------------------------
+// String / Value / Array / ArrayBuffer additions
+// ---------------------------------------------------------------------------
+
+bool hermes__String__Length(HermesRt* hrt, const void* str, size_t* out_len) {
+  HERMES_TRY(hrt)
+  Borrowed<jsi::String> s(str);
+  *out_len = s.get().length(rt(hrt));
+  return true;
+  HERMES_CATCH_BOOL(hrt)
+}
+
+bool hermes__Value__IsInteger(const struct HermesValue* val) {
+  return val->kind == HermesValueKind_Number &&
+         jsi::Value(val->data.number).isInteger();
+}
+
+bool hermes__Array__Push(
+    HermesRt* hrt,
+    const void* arr,
+    const struct HermesValue* vals,
+    size_t count,
+    size_t* out_len) {
+  HERMES_TRY(hrt)
+  Borrowed<jsi::Array> a(arr);
+  std::vector<jsi::Value> elements;
+  elements.reserve(count);
+  for (size_t i = 0; i < count; i++) {
+    elements.push_back(c_to_jsi_value(rt(hrt), &vals[i]));
+  }
+  // Pass a const pointer so the (pointer, count) overload is chosen over the
+  // variadic one.
+  const jsi::Value* first = elements.data();
+  *out_len = a.get().push(rt(hrt), first, elements.size());
+  return true;
+  HERMES_CATCH_BOOL(hrt)
+}
+
+bool hermes__ArrayBuffer__IsDetached(
+    HermesRt* hrt,
+    const void* buf,
+    bool* out_detached) {
+  HERMES_TRY(hrt)
+  Borrowed<jsi::ArrayBuffer> ab(buf);
+  *out_detached = ab.get().detached(rt(hrt));
+  return true;
+  HERMES_CATCH_BOOL(hrt)
+}
+
+HermesMutableBuffer* hermes__ArrayBuffer__TryGetMutableBuffer(
+    HermesRt* hrt,
+    const void* buf) {
+  HERMES_TRY(hrt)
+  Borrowed<jsi::ArrayBuffer> ab(buf);
+  auto mb = ab.get().tryGetMutableBuffer(rt(hrt));
+  if (!mb) return nullptr;
+  return new HermesMutableBuffer{std::move(mb)};
+  HERMES_CATCH_PTR(hrt)
+}
+
+size_t hermes__MutableBuffer__Size(const HermesMutableBuffer* buf) {
+  return buf->buffer->size();
+}
+
+uint8_t* hermes__MutableBuffer__Data(HermesMutableBuffer* buf) {
+  return buf->buffer->data();
+}
+
+void hermes__MutableBuffer__Delete(HermesMutableBuffer* buf) {
+  delete buf;
+}
+
+// ---------------------------------------------------------------------------
+// TypedArray / Uint8Array
+// ---------------------------------------------------------------------------
+
+bool hermes__Object__IsTypedArray(HermesRt* hrt, const void* obj) {
+  Borrowed<jsi::Object> o(obj);
+  return o.get().isTypedArray(rt(hrt));
+}
+
+bool hermes__Object__IsUint8Array(HermesRt* hrt, const void* obj) {
+  Borrowed<jsi::Object> o(obj);
+  return o.get().isUint8Array(rt(hrt));
+}
+
+void* hermes__TypedArray__Buffer(HermesRt* hrt, const void* ta) {
+  HERMES_TRY(hrt)
+  Borrowed<jsi::TypedArray> t(ta);
+  return steal_pointer(t.get().buffer(rt(hrt)));
+  HERMES_CATCH_PTR(hrt)
+}
+
+bool hermes__TypedArray__ByteOffset(HermesRt* hrt, const void* ta, size_t* out) {
+  HERMES_TRY(hrt)
+  Borrowed<jsi::TypedArray> t(ta);
+  *out = t.get().byteOffset(rt(hrt));
+  return true;
+  HERMES_CATCH_BOOL(hrt)
+}
+
+bool hermes__TypedArray__ByteLength(HermesRt* hrt, const void* ta, size_t* out) {
+  HERMES_TRY(hrt)
+  Borrowed<jsi::TypedArray> t(ta);
+  *out = t.get().byteLength(rt(hrt));
+  return true;
+  HERMES_CATCH_BOOL(hrt)
+}
+
+bool hermes__TypedArray__Length(HermesRt* hrt, const void* ta, size_t* out) {
+  HERMES_TRY(hrt)
+  Borrowed<jsi::TypedArray> t(ta);
+  *out = t.get().length(rt(hrt));
+  return true;
+  HERMES_CATCH_BOOL(hrt)
+}
+
+void* hermes__Uint8Array__New(HermesRt* hrt, size_t length) {
+  HERMES_TRY(hrt)
+  jsi::Uint8Array arr(rt(hrt), length);
+  return steal_pointer(std::move(arr));
+  HERMES_CATCH_PTR(hrt)
+}
+
+void* hermes__Uint8Array__NewWithBuffer(
+    HermesRt* hrt,
+    const void* buf,
+    size_t offset,
+    size_t length) {
+  HERMES_TRY(hrt)
+  Borrowed<jsi::ArrayBuffer> ab(buf);
+  // Hermes does not validate these, and an out-of-range view would read and
+  // write outside the buffer.
+  if (ab.get().detached(rt(hrt))) {
+    throw std::invalid_argument("cannot create a Uint8Array on a detached ArrayBuffer");
+  }
+  size_t size = ab.get().size(rt(hrt));
+  if (offset > size || length > size - offset) {
+    throw std::out_of_range("Uint8Array view is outside the ArrayBuffer");
+  }
+  jsi::Uint8Array arr(rt(hrt), ab.get(), offset, length);
+  return steal_pointer(std::move(arr));
+  HERMES_CATCH_PTR(hrt)
+}
+
+// ---------------------------------------------------------------------------
+// Event loop control
+// ---------------------------------------------------------------------------
+
+bool hermes__Runtime__SetEventLoopControl(
+    HermesRt* hrt,
+    HermesScheduleTaskCallback schedule_cb,
+    HermesRegisterTaskQueueSourceCallback register_cb,
+    HermesUnregisterTaskQueueSourceCallback unregister_cb,
+    void* user_data,
+    HermesEventLoopControlFinalizer finalizer) {
+  auto control = std::make_unique<CEventLoopControl>(
+      hrt, schedule_cb, register_cb, unregister_cb, user_data, finalizer);
+  auto* setter = jsi::castInterface<facebook::hermes::ISetEventLoopControl>(
+      hrt->runtime.get());
+  if (!setter || !schedule_cb) {
+    hrt->clearError();
+    hrt->pending_error_message = strdup(
+        !setter ? "runtime does not support event loop control"
+                : "schedule callback must not be null");
+    // `control` is destroyed here and runs the finalizer.
+    return false;
+  }
+  setter->setEventLoopControl(control.get());
+  if (hrt->event_loop) {
+    hrt->retired_event_loops.push_back(std::move(hrt->event_loop));
+  }
+  hrt->event_loop = std::move(control);
+  return true;
+}
+
+void hermes__Runtime__ClearEventLoopControl(HermesRt* hrt) {
+  if (!hrt->event_loop) return;
+  auto* setter = jsi::castInterface<facebook::hermes::ISetEventLoopControl>(
+      hrt->runtime.get());
+  if (setter) setter->setEventLoopControl(nullptr);
+  hrt->retired_event_loops.push_back(std::move(hrt->event_loop));
+}
+
+bool hermes__Task__Run(HermesRt* hrt, HermesTask* task) {
+  const char* reject = nullptr;
+  if (task->owner_alive.expired() || task->owner != hrt) {
+    reject = "task belongs to a different or destroyed runtime";
+  } else if (t_in_schedule_callback) {
+    reject = "tasks cannot run inside the schedule callback";
+  }
+  if (reject) {
+    hrt->clearError();
+    hrt->pending_error_message = strdup(reject);
+    return false;
+  }
+  HERMES_TRY(hrt)
+  task->fn();
+  return true;
+  HERMES_CATCH_BOOL(hrt)
+}
+
+void hermes__Task__Delete(HermesTask* task) {
+  delete task;
 }
 
 } // extern "C"

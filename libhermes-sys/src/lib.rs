@@ -48,6 +48,27 @@ pub struct HermesPreparedJs {
     _private: [u8; 0],
 }
 
+/// Opaque handle to a `jsi::MutableBuffer` shared with an ArrayBuffer.
+#[repr(C)]
+pub struct HermesMutableBuffer {
+    _private: [u8; 0],
+}
+
+/// Opaque handle to a task scheduled by the runtime via the event loop control.
+#[repr(C)]
+pub struct HermesTask {
+    _private: [u8; 0],
+}
+
+/// Standard JS error types, for `hermes__Runtime__CreateError`.
+pub const HermesErrorKind_Error: i32 = 0;
+pub const HermesErrorKind_EvalError: i32 = 1;
+pub const HermesErrorKind_RangeError: i32 = 2;
+pub const HermesErrorKind_ReferenceError: i32 = 3;
+pub const HermesErrorKind_SyntaxError: i32 = 4;
+pub const HermesErrorKind_TypeError: i32 = 5;
+pub const HermesErrorKind_URIError: i32 = 6;
+
 /// Value kind tags, matching jsi::Value::ValueKind.
 pub const HermesValueKind_Undefined: i32 = 0;
 pub const HermesValueKind_Null: i32 = 1;
@@ -96,6 +117,7 @@ pub struct HermesRuntimeConfig {
     pub enable_async_generators: bool,
     pub bytecode_warmup_percent: u32,
     pub randomize_memory_layout: bool,
+    pub idle_time_gc: bool,
 }
 
 /// Fatal handler callback signature.
@@ -143,6 +165,23 @@ pub type HermesHostObjectFinalizer = unsafe extern "C" fn(user_data: *mut std::f
 
 /// Called when NativeState is released.
 pub type HermesNativeStateFinalizer = unsafe extern "C" fn(data: *mut std::ffi::c_void);
+
+/// Event loop control: schedule a task. Takes ownership of `task`, which must
+/// eventually be run with `hermes__Task__Run` and/or freed with
+/// `hermes__Task__Delete`. May be called from any thread.
+pub type HermesScheduleTaskCallback =
+    unsafe extern "C" fn(task: *mut HermesTask, user_data: *mut std::ffi::c_void);
+
+/// Event loop control: register a task queue source and return its ID.
+pub type HermesRegisterTaskQueueSourceCallback =
+    unsafe extern "C" fn(user_data: *mut std::ffi::c_void) -> u64;
+
+/// Event loop control: unregister a task queue source.
+pub type HermesUnregisterTaskQueueSourceCallback =
+    unsafe extern "C" fn(source_id: u64, user_data: *mut std::ffi::c_void);
+
+/// Called when an event loop control is released.
+pub type HermesEventLoopControlFinalizer = unsafe extern "C" fn(user_data: *mut std::ffi::c_void);
 
 unsafe extern "C" {
     // -----------------------------------------------------------------------
@@ -674,4 +713,113 @@ unsafe extern "C" {
 
     // Reset timezone cache
     pub fn hermes__Runtime__ResetTimezoneCache(rt: *mut HermesRt);
+
+    // -----------------------------------------------------------------------
+    // Errors
+    // -----------------------------------------------------------------------
+
+    /// Create an Error object of the given `HermesErrorKind_*` kind with the
+    /// given message (a String). Returns an Object, or null on failure.
+    pub fn hermes__Runtime__CreateError(
+        rt: *mut HermesRt,
+        kind: i32,
+        message: *const std::ffi::c_void,
+    ) -> *mut std::ffi::c_void;
+
+    // -----------------------------------------------------------------------
+    // String / Value / Array / ArrayBuffer additions
+    // -----------------------------------------------------------------------
+
+    /// Length of the string in UTF-16 code units (JS `str.length`).
+    pub fn hermes__String__Length(
+        rt: *mut HermesRt,
+        str: *const std::ffi::c_void,
+        out_len: *mut usize,
+    ) -> bool;
+
+    /// True iff `Number.isInteger(value)` would return true.
+    pub fn hermes__Value__IsInteger(val: *const HermesValue) -> bool;
+
+    /// Append values to the array (JS `arr.push(...)`). Writes the new length.
+    pub fn hermes__Array__Push(
+        rt: *mut HermesRt,
+        arr: *const std::ffi::c_void,
+        vals: *const HermesValue,
+        count: usize,
+        out_len: *mut usize,
+    ) -> bool;
+
+    pub fn hermes__ArrayBuffer__IsDetached(
+        rt: *mut HermesRt,
+        buf: *const std::ffi::c_void,
+        out_detached: *mut bool,
+    ) -> bool;
+
+    /// Returns the MutableBuffer backing an external ArrayBuffer, or null.
+    pub fn hermes__ArrayBuffer__TryGetMutableBuffer(
+        rt: *mut HermesRt,
+        buf: *const std::ffi::c_void,
+    ) -> *mut HermesMutableBuffer;
+
+    pub fn hermes__MutableBuffer__Size(buf: *const HermesMutableBuffer) -> usize;
+    pub fn hermes__MutableBuffer__Data(buf: *mut HermesMutableBuffer) -> *mut u8;
+    pub fn hermes__MutableBuffer__Delete(buf: *mut HermesMutableBuffer);
+
+    // -----------------------------------------------------------------------
+    // TypedArray / Uint8Array (both are Objects; release with Object release)
+    // -----------------------------------------------------------------------
+
+    pub fn hermes__Object__IsTypedArray(rt: *mut HermesRt, obj: *const std::ffi::c_void) -> bool;
+    pub fn hermes__Object__IsUint8Array(rt: *mut HermesRt, obj: *const std::ffi::c_void) -> bool;
+
+    /// Returns an ArrayBuffer, or null on failure.
+    pub fn hermes__TypedArray__Buffer(
+        rt: *mut HermesRt,
+        ta: *const std::ffi::c_void,
+    ) -> *mut std::ffi::c_void;
+    pub fn hermes__TypedArray__ByteOffset(
+        rt: *mut HermesRt,
+        ta: *const std::ffi::c_void,
+        out: *mut usize,
+    ) -> bool;
+    pub fn hermes__TypedArray__ByteLength(
+        rt: *mut HermesRt,
+        ta: *const std::ffi::c_void,
+        out: *mut usize,
+    ) -> bool;
+    pub fn hermes__TypedArray__Length(
+        rt: *mut HermesRt,
+        ta: *const std::ffi::c_void,
+        out: *mut usize,
+    ) -> bool;
+
+    pub fn hermes__Uint8Array__New(rt: *mut HermesRt, length: usize) -> *mut std::ffi::c_void;
+    pub fn hermes__Uint8Array__NewWithBuffer(
+        rt: *mut HermesRt,
+        buf: *const std::ffi::c_void,
+        offset: usize,
+        length: usize,
+    ) -> *mut std::ffi::c_void;
+
+    // -----------------------------------------------------------------------
+    // Event loop control
+    // -----------------------------------------------------------------------
+
+    /// Install an event loop control, replacing any previous one. The runtime
+    /// uses it to schedule work such as idle-time GC.
+    pub fn hermes__Runtime__SetEventLoopControl(
+        rt: *mut HermesRt,
+        schedule_cb: HermesScheduleTaskCallback,
+        register_cb: Option<HermesRegisterTaskQueueSourceCallback>,
+        unregister_cb: Option<HermesUnregisterTaskQueueSourceCallback>,
+        user_data: *mut std::ffi::c_void,
+        finalizer: Option<HermesEventLoopControlFinalizer>,
+    ) -> bool;
+
+    /// Remove the event loop control, if any.
+    pub fn hermes__Runtime__ClearEventLoopControl(rt: *mut HermesRt);
+
+    /// Run a scheduled task on the runtime that scheduled it. Does not free it.
+    pub fn hermes__Task__Run(rt: *mut HermesRt, task: *mut HermesTask) -> bool;
+    pub fn hermes__Task__Delete(task: *mut HermesTask);
 }

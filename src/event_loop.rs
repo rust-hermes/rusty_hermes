@@ -1,0 +1,116 @@
+use libhermes_sys::*;
+
+use crate::Runtime;
+use crate::error::{Result, check_error};
+
+/// Lets the runtime schedule work on the embedder's event loop (mirrors JSI's
+/// `IEventLoopControl`).
+///
+/// Hermes currently uses this to schedule idle-time garbage collection, which
+/// is enabled with
+/// [`RuntimeConfigBuilder::idle_time_gc`](crate::RuntimeConfigBuilder::idle_time_gc).
+///
+/// The runtime may call these methods from any thread, so implementations
+/// must be thread-safe and must not touch the runtime. In particular,
+/// [`schedule_task`](Self::schedule_task) should only queue the task; run it
+/// later from the runtime's thread with [`Task::run`].
+pub trait EventLoopControl: Send + Sync + 'static {
+    /// Queue `task` to run later on the runtime's thread.
+    fn schedule_task(&self, task: Task);
+
+    /// Register a new source of tasks and return an ID for it.
+    fn register_task_queue_source(&self) -> u64 {
+        0
+    }
+
+    /// Unregister a source previously returned by
+    /// [`register_task_queue_source`](Self::register_task_queue_source).
+    fn unregister_task_queue_source(&self, _source_id: u64) {}
+}
+
+/// A unit of work scheduled by the runtime through an [`EventLoopControl`].
+///
+/// Dropping a task without running it discards it.
+pub struct Task {
+    raw: *mut HermesTask,
+}
+
+// The task can be handed to any thread; it only runs via `run`, which needs
+// the (non-`Send`) runtime that scheduled it.
+unsafe impl Send for Task {}
+
+impl Task {
+    /// Run the task on the runtime that scheduled it.
+    ///
+    /// Fails if `rt` is not the runtime that scheduled the task, or if called
+    /// from inside [`EventLoopControl::schedule_task`].
+    pub fn run(self, rt: &Runtime) -> Result<()> {
+        if !unsafe { hermes__Task__Run(rt.raw, self.raw) } {
+            check_error(rt.raw)?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Task {
+    fn drop(&mut self) {
+        unsafe { hermes__Task__Delete(self.raw) }
+    }
+}
+
+impl std::fmt::Debug for Task {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Task({:?})", self.raw)
+    }
+}
+
+type BoxedControl = Box<dyn EventLoopControl>;
+
+unsafe extern "C" fn schedule_trampoline(task: *mut HermesTask, user_data: *mut std::ffi::c_void) {
+    let control = unsafe { &*(user_data as *const BoxedControl) };
+    control.schedule_task(Task { raw: task });
+}
+
+unsafe extern "C" fn register_trampoline(user_data: *mut std::ffi::c_void) -> u64 {
+    let control = unsafe { &*(user_data as *const BoxedControl) };
+    control.register_task_queue_source()
+}
+
+unsafe extern "C" fn unregister_trampoline(source_id: u64, user_data: *mut std::ffi::c_void) {
+    let control = unsafe { &*(user_data as *const BoxedControl) };
+    control.unregister_task_queue_source(source_id)
+}
+
+unsafe extern "C" fn finalize_trampoline(user_data: *mut std::ffi::c_void) {
+    drop(unsafe { Box::from_raw(user_data as *mut BoxedControl) });
+}
+
+impl Runtime {
+    /// Install an event loop control, replacing any previous one.
+    ///
+    /// A replaced control is kept alive until the runtime is dropped, since
+    /// the runtime may still be calling into it from another thread.
+    pub fn set_event_loop_control(&self, control: impl EventLoopControl) -> Result<()> {
+        let boxed: Box<BoxedControl> = Box::new(Box::new(control));
+        let ok = unsafe {
+            hermes__Runtime__SetEventLoopControl(
+                self.raw,
+                schedule_trampoline,
+                Some(register_trampoline),
+                Some(unregister_trampoline),
+                Box::into_raw(boxed) as *mut std::ffi::c_void,
+                Some(finalize_trampoline),
+            )
+        };
+        if !ok {
+            check_error(self.raw)?;
+        }
+        Ok(())
+    }
+
+    /// Remove the event loop control, if any. Like a replaced control, it is
+    /// kept alive until the runtime is dropped.
+    pub fn clear_event_loop_control(&self) {
+        unsafe { hermes__Runtime__ClearEventLoopControl(self.raw) }
+    }
+}

@@ -27,6 +27,7 @@ mod array_buffer;
 mod bigint;
 mod convert;
 mod error;
+mod event_loop;
 mod function;
 mod object;
 mod prepared_js;
@@ -34,14 +35,16 @@ mod propnameid;
 mod scope;
 mod string;
 mod symbol;
+mod typed_array;
 mod value;
 mod weak_object;
 
 pub use array::Array;
-pub use array_buffer::ArrayBuffer;
+pub use array_buffer::{ArrayBuffer, MutableBuffer};
 pub use bigint::BigInt;
 pub use convert::{FromJs, IntoJs};
-pub use error::{Error, Result};
+pub use error::{Error, JsErrorKind, Result};
+pub use event_loop::{EventLoopControl, Task};
 pub use function::Function;
 pub use object::Object;
 pub use prepared_js::PreparedJavaScript;
@@ -50,6 +53,7 @@ pub use rusty_hermes_macros::{FromJs, IntoJs, hermes_op};
 pub use scope::Scope;
 pub use string::JsString;
 pub use symbol::Symbol;
+pub use typed_array::{TypedArray, Uint8Array};
 pub use value::{Value, ValueKind};
 pub use weak_object::WeakObject;
 // Re-exported so users don't need libhermes_sys directly.
@@ -144,6 +148,7 @@ impl RuntimeConfig {
                 enable_async_generators: false,
                 bytecode_warmup_percent: 0,
                 randomize_memory_layout: false,
+                idle_time_gc: false,
             },
         }
     }
@@ -249,6 +254,14 @@ impl RuntimeConfigBuilder {
     /// Randomize stack placement, etc. Default: `false`.
     pub fn randomize_memory_layout(mut self, v: bool) -> Self {
         self.raw.randomize_memory_layout = v;
+        self
+    }
+
+    /// Schedule garbage collection for idle time through the runtime's
+    /// [`EventLoopControl`]. Has no effect until one is installed with
+    /// [`Runtime::set_event_loop_control`]. Default: `false`.
+    pub fn idle_time_gc(mut self, v: bool) -> Self {
+        self.raw.idle_time_gc = v;
         self
     }
 
@@ -493,6 +506,18 @@ impl Runtime {
             return error::check_error(self.raw).map(|_| ());
         }
         Ok(())
+    }
+
+    /// Create an error object of the given kind, like `new TypeError(message)`.
+    pub fn create_error(&self, kind: JsErrorKind, message: &str) -> Result<Object<'_>> {
+        let msg = JsString::new(self, message);
+        let pv = unsafe { hermes__Runtime__CreateError(self.raw, kind.to_raw(), msg.pv) };
+        error::check_error(self.raw)?;
+        Ok(Object {
+            pv,
+            rt: self.raw,
+            _marker: PhantomData,
+        })
     }
 
     /// Reset the timezone cache (e.g. after system timezone change).

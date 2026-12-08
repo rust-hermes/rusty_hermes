@@ -73,6 +73,16 @@ impl<'rt> JsString<'rt> {
         pv_to_rust_string(self.rt, self.pv)
     }
 
+    /// Length in UTF-16 code units, the same as JS `str.length`. This is not
+    /// the UTF-8 byte length.
+    pub fn length(&self) -> Result<usize> {
+        let mut len = 0;
+        if !unsafe { hermes__String__Length(self.rt, self.pv, &mut len) } {
+            crate::error::check_error(self.rt)?;
+        }
+        Ok(len)
+    }
+
     pub fn strict_equals(&self, other: &JsString<'rt>) -> bool {
         unsafe { hermes__String__StrictEquals(self.rt, self.pv, other.pv) }
     }

@@ -141,6 +141,16 @@ impl<'rt> Object<'rt> {
         unsafe { hermes__Object__IsArrayBuffer(self.rt, self.pv) }
     }
 
+    /// Check whether this object is a TypedArray (`Uint8Array`, `Int32Array`,
+    /// `Float64Array`, ...).
+    pub fn is_typed_array(&self) -> bool {
+        unsafe { hermes__Object__IsTypedArray(self.rt, self.pv) }
+    }
+
+    pub fn is_uint8_array(&self) -> bool {
+        unsafe { hermes__Object__IsUint8Array(self.rt, self.pv) }
+    }
+
     pub fn strict_equals(&self, other: &Object<'rt>) -> bool {
         unsafe { hermes__Object__StrictEquals(self.rt, self.pv, other.pv) }
     }

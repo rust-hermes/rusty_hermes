@@ -40,6 +40,17 @@ impl<'rt> Array<'rt> {
         Ok(unsafe { Value::from_raw(self.rt, raw) })
     }
 
+    /// Append values to the end of the array, like JS `arr.push(...)`.
+    /// Returns the new length.
+    pub fn push(&self, vals: &[Value<'rt>]) -> Result<usize> {
+        let raw: Vec<HermesValue> = vals.iter().map(|v| v.raw).collect();
+        let mut len = 0;
+        if !unsafe { hermes__Array__Push(self.rt, self.pv, raw.as_ptr(), raw.len(), &mut len) } {
+            check_error(self.rt)?;
+        }
+        Ok(len)
+    }
+
     /// Set the value at `index`.
     pub fn set(&self, index: usize, val: Value<'rt>) -> Result<()> {
         let ok = unsafe { hermes__Array__SetValueAtIndex(self.rt, self.pv, index, &val.raw) };

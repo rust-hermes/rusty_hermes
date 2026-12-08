@@ -3,7 +3,9 @@ use std::marker::PhantomData;
 use libhermes_sys::*;
 
 use crate::error::{Error, Result};
-use crate::{Array, ArrayBuffer, BigInt, Function, JsString, Object, Symbol};
+use crate::{
+    Array, ArrayBuffer, BigInt, Function, JsString, Object, Symbol, TypedArray, Uint8Array,
+};
 
 /// Kind tag for a [`Value`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,6 +193,12 @@ impl<'rt> Value<'rt> {
         self.raw.kind == HermesValueKind_Object
     }
 
+    /// Check whether this value is a number with no fractional part, the same
+    /// as JS `Number.isInteger(value)`.
+    pub fn is_integer(&self) -> bool {
+        unsafe { hermes__Value__IsInteger(&self.raw) }
+    }
+
     // -- primitive extraction --------------------------------------------------
 
     pub fn as_bool(&self) -> Option<bool> {
@@ -343,6 +351,52 @@ impl<'rt> Value<'rt> {
         }
         let this = std::mem::ManuallyDrop::new(self);
         Ok(ArrayBuffer {
+            pv: ptr,
+            rt: this.rt,
+            _marker: PhantomData,
+        })
+    }
+
+    /// Convert to [`TypedArray`], consuming `self`.
+    pub fn into_typed_array(self) -> Result<TypedArray<'rt>> {
+        if !self.is_object() {
+            return Err(Error::TypeError {
+                expected: "typedarray",
+                got: self.kind().name(),
+            });
+        }
+        let ptr = unsafe { self.raw.data.pointer };
+        if !unsafe { hermes__Object__IsTypedArray(self.rt, ptr) } {
+            return Err(Error::TypeError {
+                expected: "typedarray",
+                got: "object",
+            });
+        }
+        let this = std::mem::ManuallyDrop::new(self);
+        Ok(TypedArray {
+            pv: ptr,
+            rt: this.rt,
+            _marker: PhantomData,
+        })
+    }
+
+    /// Convert to [`Uint8Array`], consuming `self`.
+    pub fn into_uint8_array(self) -> Result<Uint8Array<'rt>> {
+        if !self.is_object() {
+            return Err(Error::TypeError {
+                expected: "uint8array",
+                got: self.kind().name(),
+            });
+        }
+        let ptr = unsafe { self.raw.data.pointer };
+        if !unsafe { hermes__Object__IsUint8Array(self.rt, ptr) } {
+            return Err(Error::TypeError {
+                expected: "uint8array",
+                got: "object",
+            });
+        }
+        let this = std::mem::ManuallyDrop::new(self);
+        Ok(Uint8Array {
             pv: ptr,
             rt: this.rt,
             _marker: PhantomData,

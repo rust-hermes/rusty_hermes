@@ -35,6 +35,7 @@ fn main() {
         .include(hermes_src.join("API"))
         .include(hermes_src.join("API/jsi"))
         .include(hermes_src.join("public"))
+        .include(hermes_src.join("include"))
         .include("src")
         .flag("-std=c++17")
         .flag("-fexceptions")

@@ -108,5 +108,32 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// The standard JavaScript error types, for
+/// [`Runtime::create_error`](crate::Runtime::create_error).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsErrorKind {
+    Error,
+    EvalError,
+    RangeError,
+    ReferenceError,
+    SyntaxError,
+    TypeError,
+    URIError,
+}
+
+impl JsErrorKind {
+    pub(crate) fn to_raw(self) -> i32 {
+        match self {
+            JsErrorKind::Error => HermesErrorKind_Error,
+            JsErrorKind::EvalError => HermesErrorKind_EvalError,
+            JsErrorKind::RangeError => HermesErrorKind_RangeError,
+            JsErrorKind::ReferenceError => HermesErrorKind_ReferenceError,
+            JsErrorKind::SyntaxError => HermesErrorKind_SyntaxError,
+            JsErrorKind::TypeError => HermesErrorKind_TypeError,
+            JsErrorKind::URIError => HermesErrorKind_URIError,
+        }
+    }
+}
+
 /// Convenience alias.
 pub type Result<T> = std::result::Result<T, Error>;

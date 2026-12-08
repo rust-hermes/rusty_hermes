@@ -79,6 +79,33 @@ typedef void (*HermesNativeStateFinalizer)(void* data);
 // Opaque PreparedJavaScript handle.
 typedef struct HermesPreparedJs HermesPreparedJs;
 
+// Opaque handle to a jsi::MutableBuffer shared with an ArrayBuffer.
+typedef struct HermesMutableBuffer HermesMutableBuffer;
+
+// Opaque handle to a task scheduled by the runtime via the event loop control.
+typedef struct HermesTask HermesTask;
+
+// Event loop control callbacks (mirror jsi IEventLoopControl).
+// The schedule callback takes ownership of the task: it must eventually run
+// it with hermes__Task__Run and/or free it with hermes__Task__Delete.
+typedef void (*HermesScheduleTaskCallback)(HermesTask* task, void* user_data);
+typedef uint64_t (*HermesRegisterTaskQueueSourceCallback)(void* user_data);
+typedef void (*HermesUnregisterTaskQueueSourceCallback)(
+    uint64_t source_id,
+    void* user_data);
+typedef void (*HermesEventLoopControlFinalizer)(void* user_data);
+
+// Standard JS error types, for hermes__Runtime__CreateError.
+enum HermesErrorKind {
+  HermesErrorKind_Error = 0,
+  HermesErrorKind_EvalError = 1,
+  HermesErrorKind_RangeError = 2,
+  HermesErrorKind_ReferenceError = 3,
+  HermesErrorKind_SyntaxError = 4,
+  HermesErrorKind_TypeError = 5,
+  HermesErrorKind_URIError = 6,
+};
+
 // ---------------------------------------------------------------------------
 // Runtime configuration
 // ---------------------------------------------------------------------------
@@ -100,6 +127,7 @@ struct HermesRuntimeConfig {
   bool enable_async_generators;
   unsigned bytecode_warmup_percent;
   bool randomize_memory_layout;
+  bool idle_time_gc;
 };
 
 // Fatal handler callback signature.
@@ -532,6 +560,94 @@ uint64_t hermes__Value__GetUniqueID(
 
 // Reset timezone cache
 void hermes__Runtime__ResetTimezoneCache(HermesRt* rt);
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+// Create an Error object of the given kind with the given message (a String
+// PointerValue). Returns an Object PointerValue, or null on failure.
+void* hermes__Runtime__CreateError(
+    HermesRt* rt,
+    enum HermesErrorKind kind,
+    const void* message);
+
+// ---------------------------------------------------------------------------
+// String / Value / Array / ArrayBuffer additions
+// ---------------------------------------------------------------------------
+
+// Length of the string in UTF-16 code units (JS `str.length`).
+bool hermes__String__Length(HermesRt* rt, const void* str, size_t* out_len);
+
+// True iff `Number.isInteger(value)` would return true.
+bool hermes__Value__IsInteger(const struct HermesValue* val);
+
+// Append values to the array (JS `arr.push(...)`). Writes the new length.
+bool hermes__Array__Push(
+    HermesRt* rt,
+    const void* arr,
+    const struct HermesValue* vals,
+    size_t count,
+    size_t* out_len);
+
+bool hermes__ArrayBuffer__IsDetached(
+    HermesRt* rt,
+    const void* buf,
+    bool* out_detached);
+
+// Returns the MutableBuffer backing an external ArrayBuffer, or null if the
+// ArrayBuffer is not backed by one (or is detached).
+HermesMutableBuffer* hermes__ArrayBuffer__TryGetMutableBuffer(
+    HermesRt* rt,
+    const void* buf);
+
+size_t hermes__MutableBuffer__Size(const HermesMutableBuffer* buf);
+uint8_t* hermes__MutableBuffer__Data(HermesMutableBuffer* buf);
+void hermes__MutableBuffer__Delete(HermesMutableBuffer* buf);
+
+// ---------------------------------------------------------------------------
+// TypedArray / Uint8Array (both are Objects; release with Object release)
+// ---------------------------------------------------------------------------
+
+bool hermes__Object__IsTypedArray(HermesRt* rt, const void* obj);
+bool hermes__Object__IsUint8Array(HermesRt* rt, const void* obj);
+
+// Returns an ArrayBuffer PointerValue, or null on failure.
+void* hermes__TypedArray__Buffer(HermesRt* rt, const void* ta);
+bool hermes__TypedArray__ByteOffset(HermesRt* rt, const void* ta, size_t* out);
+bool hermes__TypedArray__ByteLength(HermesRt* rt, const void* ta, size_t* out);
+bool hermes__TypedArray__Length(HermesRt* rt, const void* ta, size_t* out);
+
+void* hermes__Uint8Array__New(HermesRt* rt, size_t length);
+void* hermes__Uint8Array__NewWithBuffer(
+    HermesRt* rt,
+    const void* buf,
+    size_t offset,
+    size_t length);
+
+// ---------------------------------------------------------------------------
+// Event loop control
+// ---------------------------------------------------------------------------
+
+// Install an event loop control on the runtime, replacing (and finalizing)
+// any previous one. The runtime uses it to schedule work such as idle-time
+// GC (enabled by HermesRuntimeConfig.idle_time_gc).
+bool hermes__Runtime__SetEventLoopControl(
+    HermesRt* rt,
+    HermesScheduleTaskCallback schedule_cb,
+    HermesRegisterTaskQueueSourceCallback register_cb,
+    HermesUnregisterTaskQueueSourceCallback unregister_cb,
+    void* user_data,
+    HermesEventLoopControlFinalizer finalizer);
+
+// Remove (and finalize) the event loop control, if any.
+void hermes__Runtime__ClearEventLoopControl(HermesRt* rt);
+
+// Run a scheduled task on the runtime that scheduled it. Fails (with a
+// pending error) if the task belongs to another or a destroyed runtime, or
+// if called from inside the schedule callback. Does not free the task.
+bool hermes__Task__Run(HermesRt* rt, HermesTask* task);
+void hermes__Task__Delete(HermesTask* task);
 
 #ifdef __cplusplus
 } // extern "C"
