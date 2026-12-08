@@ -1,8 +1,9 @@
 [package]
 name = "libhermes-sys"
 description = "C bindings for Hermes JavaScript engine"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
+rust-version = "1.88"
 links = "hermes"
 authors = ["Rust Hermes, Mish Ushakov <mishushakov@users.noreply.github.com>"]
 repository = "https://github.com/rust-hermes/rusty_hermes"
@@ -13,6 +14,16 @@ license = "MIT"
 exclude = [
   "hermes"
 ]
+
+[features]
+default = []
+# Build the Hermes engine itself as a Debug build (slow, with assertions).
+hermes-debug = []
+# Enable ECMA-402 Intl. Only supported on Apple platforms (and Android);
+# elsewhere the feature is ignored with a build warning.
+intl = []
+# Build Hermes with memory instrumentation, required for heap snapshots.
+memory-instrumentation = []
 
 [dependencies]
 

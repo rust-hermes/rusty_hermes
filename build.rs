@@ -1,13 +1,6 @@
-use std::env;
-
 fn main() {
-    // Read the Hermes build directory from the sys crate's metadata.
-    let build_dir = env::var("DEP_HERMES_BUILD_DIR")
-        .expect("DEP_HERMES_BUILD_DIR not set — libhermes-sys must be built first");
-
-    // Set rpath so the framework/dylibs can be found at runtime.
-    if cfg!(target_os = "macos") {
-        println!("cargo:rustc-link-arg=-Wl,-rpath,{}/API/hermes", build_dir);
-        println!("cargo:rustc-link-arg=-Wl,-rpath,{}/jsi", build_dir);
-    }
+    // Hermes is linked statically by libhermes-sys; nothing to do here. The
+    // sys crate exposes its build directory as DEP_HERMES_BUILD_DIR for
+    // crates that need it.
+    println!("cargo:rerun-if-changed=build.rs");
 }

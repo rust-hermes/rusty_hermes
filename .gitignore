@@ -1,1 +1,3 @@
 /target
+/ci/downstream/target
+/ci/downstream/Cargo.lock

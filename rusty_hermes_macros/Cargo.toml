@@ -1,6 +1,6 @@
 [package]
 name = "rusty_hermes_macros"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Derive macros for rusty_hermes (IntoJs, FromJs, hermes_op)"
 license = "MIT"
