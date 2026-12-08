@@ -11,13 +11,8 @@ fn main() {
 
     // Create a prototype object with a method
     let animal = Object::new(&rt);
-    animal
-        .set(
-            "type",
-            Value::from(rusty_hermes::JsString::new(&rt, "animal")),
-        )
-        .unwrap();
-    animal.set("legs", Value::from_number(4.0)).unwrap();
+    animal.set("type", "animal").unwrap();
+    animal.set("legs", 4.0).unwrap();
 
     println!("Prototype: type={}", {
         let t = animal.get("type").unwrap().into_string().unwrap();
@@ -27,19 +22,13 @@ fn main() {
     // Create a child object with the prototype
     let proto_val: Value = animal.into();
     let dog = Object::create_with_prototype(&rt, &proto_val).unwrap();
-    dog.set("name", Value::from(rusty_hermes::JsString::new(&rt, "Rex")))
-        .unwrap();
+    dog.set("name", "Rex").unwrap();
 
     // Child inherits properties from prototype
     let inherited_type = dog.get("type").unwrap().into_string().unwrap();
     println!(
         "Dog name={}, inherited type={}",
-        dog.get("name")
-            .unwrap()
-            .into_string()
-            .unwrap()
-            .to_rust_string()
-            .unwrap(),
+        dog.get("name").unwrap().to_rust_string().unwrap(),
         inherited_type.to_rust_string().unwrap()
     );
 
@@ -50,12 +39,7 @@ fn main() {
 
     // Change prototype dynamically
     let new_proto = Object::new(&rt);
-    new_proto
-        .set(
-            "sound",
-            Value::from(rusty_hermes::JsString::new(&rt, "meow")),
-        )
-        .unwrap();
+    new_proto.set("sound", "meow").unwrap();
     let new_proto_val: Value = new_proto.into();
     dog.set_prototype(&new_proto_val).unwrap();
 

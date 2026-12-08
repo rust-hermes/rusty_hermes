@@ -1,9 +1,9 @@
 # rusty_hermes
 
 > [!WARNING]
-> This crate currently only supports Linux and macOS. Adding Windows support should be trivial.
+> This crate currently supports Linux and macOS.
 
-Rust wrapper for [Hermes](https://hermesengine.dev) JavaScript engine.
+Rust wrapper for the [Hermes](https://hermesengine.dev) JavaScript engine.
 
 [→ Browse Docs](https://rust-hermes.github.io/rusty_hermes/)
 
@@ -25,7 +25,59 @@ assert_eq!(val.as_number(), Some(3.0));
 add::register(&rt).unwrap();
 let result = rt.eval("add(10, 20)").unwrap();
 assert_eq!(result.as_number(), Some(30.0));
+
+// Anything that implements IntoJs can be set on an object
+rt.global().set("answer", 42.0).unwrap();
+rt.global().set("label", "hello").unwrap();
 ```
+
+## Ops
+
+`#[hermes_op]` turns a Rust function into a JS host function with automatic
+argument and return-value conversion. Arguments can be any `FromJs` type
+(numbers, `bool`, `String`, `Option<T>`, `Vec<T>`, maps, sets, derived
+types); return values can be any `IntoJs` type or a `Result`.
+
+```rust
+use rusty_hermes::{Error, Runtime, hermes_op};
+
+#[hermes_op]
+fn divide(a: f64, b: f64) -> Result<f64, Error> {
+    if b == 0.0 { Err(Error::js_named("RangeError", "division by zero")) } else { Ok(a / b) }
+}
+
+let rt = Runtime::new().unwrap();
+divide::register(&rt).unwrap();              // as a global
+divide::register_on(&rt.global()).unwrap();  // or on any object
+let f = divide::create(&rt).unwrap();        // or as a Function value
+assert_eq!(divide::call(6.0, 3.0).unwrap(), 2.0); // the Rust implementation
+
+// Errors are thrown as real JS exceptions: catchable, with the right class.
+let caught = rt.eval("try { divide(1, 0) } catch (e) { e instanceof RangeError }").unwrap();
+assert_eq!(caught.as_bool(), Some(true));
+```
+
+Note that the attribute replaces the function with a struct of the same name
+(`divide::call`, `divide::register`, ...), the same way deno's `#[op2]` does.
+
+## Closures and host objects
+
+```rust
+use std::cell::Cell;
+use rusty_hermes::{Function, Runtime, Value};
+
+let rt = Runtime::new().unwrap();
+let hits = Cell::new(0);
+let f = Function::from_closure(&rt, "hit", 0, move |rt, _this, _args| {
+    hits.set(hits.get() + 1);
+    Ok(Value::from_number(rt, hits.get() as f64))
+}).unwrap();
+rt.global().set("hit", f).unwrap();
+assert_eq!(rt.eval("hit(); hit()").unwrap().as_number(), Some(2.0));
+```
+
+Implement the `HostObject` trait and pass it to `Object::from_host_object` to
+back property reads, writes and enumeration with Rust code.
 
 ## Derive macros
 
@@ -40,52 +92,59 @@ struct User { name: String, age: i32 }
 let rt = Runtime::new().unwrap();
 
 // Rust struct → JS object
-let val = rusty_hermes::IntoJs::into_js(
-    User { name: "Alice".into(), age: 30 }, &rt
-).unwrap();
+let val = rusty_hermes::IntoJs::into_js(User { name: "Alice".into(), age: 30 }, &rt).unwrap();
 
 // JS object → Rust struct
 let js_obj = rt.eval("({name: 'Bob', age: 25})").unwrap();
 let user: User = rusty_hermes::FromJs::from_js(&rt, &js_obj).unwrap();
 ```
 
-## Ops system
+## Errors
 
-Use `#[hermes_op]` to define host functions with automatic type conversion and error propagation:
+JavaScript exceptions surface as `Error::JsException { message, name, stack }`.
+The thrown value itself is available from `Runtime::take_last_exception`.
+Errors returned from ops, closures and host objects are thrown into JavaScript
+as exceptions of the matching class, so `try`/`catch` and promise rejection
+behave as expected. Panics inside host code are caught and thrown as errors.
 
-```rust
-use rusty_hermes::{hermes_op, IntoJs, FromJs, Runtime};
+## Safety model
 
-#[derive(IntoJs, FromJs)]
-struct Point { x: f64, y: f64 }
+- All JS handles carry a `'rt` lifetime tied to their `Runtime`, so they
+  cannot outlive it.
+- Every handle, including primitives, records its runtime. Using a value with
+  a different runtime returns an error instead of corrupting the engine.
+- `ArrayBuffer` bytes are exposed as `[Cell<u8>]`, because JavaScript may write
+  to them while the runtime runs.
+- `Runtime` is `!Send + !Sync`. Use `Runtime::interrupt_handle` to stop a
+  running script from another thread.
 
-#[hermes_op]
-fn add_points(a: Point, b: Point) -> Point {
-    Point { x: a.x + b.x, y: a.y + b.y }
-}
+## Memory
 
-let rt = Runtime::new().unwrap();
-add_points::register(&rt).unwrap();
-rt.eval("add_points({x: 1, y: 2}, {x: 3, y: 4})").unwrap();
-```
+Every `Runtime::eval` compiles a new module, and Hermes only frees those
+during a JavaScript-heap GC. An eval-per-request loop therefore grows memory
+until one happens. Prefer `Runtime::prepare_javascript` for code that runs
+repeatedly, cap the heap with `RuntimeConfigBuilder::max_heap_size`, and use
+`Runtime::collect_garbage` and `Runtime::heap_info` when you need control.
+Exceeding the heap limit is reported as an `Error::JsException` whose message
+starts with `Out of memory`, and the runtime remains usable afterwards.
 
 ## Crates
 
-- [`rusty_hermes`](./) - High-level, safe Rust bindings with lifetime-based memory safety.
+- [`rusty_hermes`](./) - High-level, safe Rust bindings.
 - [`rusty_hermes_macros`](./rusty_hermes_macros) - Derive macros for `IntoJs`, `FromJs`, and `#[hermes_op]`.
 - [`libhermes-sys`](./libhermes-sys) - Low-level C FFI bindings (rusty_v8 style).
 
 ## Features
 
-- **Evaluate JavaScript** — eval strings, prepared scripts, and JSON
-- **Type-safe values** — numbers, strings, booleans, objects, arrays, symbols, bigints, arraybuffers
-- **Rich type conversions** — `IntoJs`/`FromJs` for all numeric types, `String`, `bool`, `Option<T>`, `Vec<T>`, `HashMap<String, T>`, `BTreeMap<String, T>`, `HashSet<T>`, `BTreeSet<T>`
-- **Host functions** — register Rust closures as JS functions with automatic type conversion
-- **Host objects** — create JS objects backed by Rust callbacks for custom get/set/property enumeration
-- **Object manipulation** — get/set/has/delete properties, enumeration, instanceof, NativeState, prototypes
-- **Lifetime safety** — all JS values carry a `'rt` lifetime tied to their `Runtime`, preventing use-after-free at compile time
-- **Derive macros** — `#[derive(IntoJs, FromJs)]` for automatic Rust ↔ JS struct/enum conversion
-- **Ops system** — `#[hermes_op]` attribute macro for declaring host functions with auto type conversion and error propagation
+- **Evaluate JavaScript** — eval strings, bytes or bytecode, prepared scripts, and JSON
+- **Type-safe values** — numbers, strings, booleans, objects, arrays, symbols, bigints, arraybuffers, typed arrays
+- **Rich type conversions** — `IntoJs`/`FromJs` for all numeric types, `String`, `bool`, `Option<T>`, `Vec<T>`, maps and sets
+- **Host functions** — `#[hermes_op]` functions and capturing closures, with errors thrown as JS exceptions
+- **Host objects and native state** — JS objects backed by a Rust `HostObject`, and Rust values attached to any JS object
+- **Object manipulation** — get/set/has/delete properties, enumeration, instanceof, prototypes
+- **Runtime control** — heap limits, GC and heap statistics, heap snapshots, time limits, cross-thread interrupts
+- **Lifetime safety** — all JS values carry a `'rt` lifetime tied to their `Runtime`
+- **Derive macros** — `#[derive(IntoJs, FromJs)]` for structs and enums, including generic ones
 
 ## Installation
 
@@ -115,6 +174,12 @@ Add to your **Cargo.toml**:
 rusty_hermes = { git = "https://github.com/rust-hermes/rusty_hermes", branch = "main" }
 ```
 
+The Hermes engine is built from source on first build (this takes a while)
+and is always built optimized, even in `cargo build` debug profiles. Set
+`HERMES_DEBUG=1` or enable the `hermes-debug` feature for a Debug engine with
+assertions. The `intl` feature enables ECMA-402 `Intl` on Apple platforms,
+which are the only ones Hermes ships a native Intl backend for.
+
 ## Examples
 
 Run the examples with:
@@ -122,6 +187,7 @@ Run the examples with:
 ```
 cargo run --example hello
 cargo run --example host_functions
+cargo run --example host_objects
 cargo run --example objects_and_arrays
 cargo run --example advanced
 cargo run --example derive

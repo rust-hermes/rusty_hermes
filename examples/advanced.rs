@@ -1,17 +1,18 @@
 //! Advanced features demo — RuntimeConfig, JSON, PreparedJS, ArrayBuffer,
-//! BigInt, Scope, time limits, microtask queue, unique IDs, and code coverage.
+//! BigInt, GC, time limits, microtask queue, unique IDs, and code coverage.
 //!
 //! Run with:
 //!   cargo run --example advanced
 
 use rusty_hermes::{
-    ArrayBuffer, BigInt, JsString, Object, PropNameId, Runtime, RuntimeConfig, Scope, Value,
+    ArrayBuffer, BigInt, JsString, Object, PropNameId, Runtime, RuntimeConfig, Value,
 };
 
 fn main() {
     // -- Custom runtime configuration ----------------------------------------
     let config = RuntimeConfig::builder()
         .enable_eval(false) // disable eval() inside JS
+        .max_heap_size(256 << 20) // cap the JS heap at 256 MiB
         .build();
     let rt = Runtime::with_config(config).unwrap();
 
@@ -35,16 +36,16 @@ fn main() {
     );
 
     // -- Delete property -----------------------------------------------------
-    obj.set("temp", Value::from_number(99.0)).unwrap();
-    assert!(obj.has("temp"));
+    obj.set("temp", 99.0).unwrap();
+    assert!(obj.has("temp").unwrap());
     obj.delete("temp").unwrap();
-    assert!(!obj.has("temp"));
+    assert!(!obj.has("temp").unwrap());
     println!("Delete property: OK");
 
     // -- Computed property access (Value key) ---------------------------------
     let arr_val = rt.create_value_from_json("[10, 20, 30]").unwrap();
     let arr_obj = arr_val.into_object().unwrap();
-    let idx = Value::from_number(1.0);
+    let idx = Value::from_number(&rt, 1.0);
     let elem = arr_obj.get_with_value(&idx).unwrap();
     println!("arr[1] via Value key = {}", elem.as_number().unwrap());
 
@@ -75,25 +76,17 @@ fn main() {
     );
 
     // -- ArrayBuffer ---------------------------------------------------------
-    let mut buf = ArrayBuffer::new(&rt, 4);
-    {
-        let data = buf.data_mut();
-        data[0] = 0xDE;
-        data[1] = 0xAD;
-        data[2] = 0xBE;
-        data[3] = 0xEF;
-    }
+    let buf = ArrayBuffer::new(&rt, 4).unwrap();
+    buf.write(0, &[0xDE, 0xAD, 0xBE, 0xEF]).unwrap();
+    let bytes = buf.to_vec();
     println!(
         "ArrayBuffer: [{:#04X}, {:#04X}, {:#04X}, {:#04X}]",
-        buf.data()[0],
-        buf.data()[1],
-        buf.data()[2],
-        buf.data()[3]
+        bytes[0], bytes[1], bytes[2], bytes[3]
     );
 
     // Pass ArrayBuffer to JS and read it back
     let global = rt.global();
-    global.set("myBuf", buf.into()).unwrap();
+    global.set("myBuf", buf).unwrap();
     let size = rt
         .eval("new Uint8Array(myBuf).length")
         .unwrap()
@@ -103,25 +96,16 @@ fn main() {
 
     // -- BigInt --------------------------------------------------------------
     let big = BigInt::from_i64(&rt, 9_007_199_254_740_993); // 2^53 + 1
-    let s = big.to_js_string(10);
+    let s = big.to_js_string(10).unwrap();
     println!("BigInt: {}", s.to_rust_string().unwrap());
 
-    let hex = big.to_js_string(16);
+    let hex = big.to_js_string(16).unwrap();
     println!("BigInt (hex): 0x{}", hex.to_rust_string().unwrap());
 
     // BigInt i64 round-trip
     let neg = BigInt::from_i64(&rt, -42);
     assert_eq!(neg.truncate_to_i64(), -42);
     println!("BigInt i64 round-trip: -42 = {}", neg.truncate_to_i64());
-
-    // -- Scope ---------------------------------------------------------------
-    {
-        let _scope = Scope::new(&rt);
-        // Temporary values created here are scoped
-        let _tmp = rt.eval("'temporary value'").unwrap();
-    }
-    // Scope dropped, temporaries can be GC'd
-    println!("Scope test passed");
 
     // -- Value cloning -------------------------------------------------------
     let original = rt.eval("'hello world'").unwrap();
@@ -131,10 +115,9 @@ fn main() {
 
     // -- Value to string -----------------------------------------------------
     let num = rt.eval("3.14").unwrap();
-    let s = num.to_js_string().unwrap();
     println!(
-        "Value::to_js_string(3.14) = {}",
-        s.to_rust_string().unwrap()
+        "Value::to_rust_string(3.14) = {}",
+        num.to_rust_string().unwrap()
     );
 
     // -- Time limit ----------------------------------------------------------
@@ -142,6 +125,15 @@ fn main() {
     let val = rt.eval("42").unwrap();
     println!("With time limit: {}", val.as_number().unwrap());
     rt.unwatch_time_limit();
+
+    // -- Interrupt from another thread ---------------------------------------
+    let handle = rt.interrupt_handle();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        handle.trigger_timeout();
+    });
+    let err = rt.eval("while (true) {}").unwrap_err();
+    println!("Interrupted infinite loop: {err}");
 
     // -- Queue microtask & drain ---------------------------------------------
     rt.eval("var microtaskResult = 0").unwrap();
@@ -157,6 +149,14 @@ fn main() {
         "Microtask: drained={drained}, result={}",
         result.as_number().unwrap()
     );
+
+    // -- GC ------------------------------------------------------------------
+    rt.eval("var junk = []; for (let i = 0; i < 10000; i++) junk.push({i}); junk = null")
+        .unwrap();
+    let before = rt.heap_info(false).unwrap()["hermes_allocatedBytes"];
+    rt.collect_garbage("example").unwrap();
+    let after = rt.heap_info(false).unwrap()["hermes_allocatedBytes"];
+    println!("GC: allocated bytes {before} -> {after}");
 
     // -- Code coverage profiler ----------------------------------------------
     println!(
