@@ -6,9 +6,10 @@ use std::rc::Rc;
 
 use libhermes_sys::*;
 
+use crate::convert::into_js_checked;
 use crate::error::{Error, Result, check_error};
 use crate::propnameid::PropNameId;
-use crate::value::Value;
+use crate::value::{Value, impl_handle};
 use crate::{Array, IntoJs, Runtime, expect_handle, handle_result, same_runtime};
 
 /// A JavaScript object handle.
@@ -153,19 +154,6 @@ impl<'rt> Object<'rt> {
         }
     }
 
-    /// The runtime this object belongs to.
-    pub fn runtime(&self) -> &'rt Runtime {
-        self.rt
-    }
-
-    /// Create a second handle to the same object.
-    pub fn duplicate(&self) -> Object<'rt> {
-        Object {
-            pv: crate::value::clone_pv(self.rt, HermesValueKind_Object, self.pv),
-            rt: self.rt,
-        }
-    }
-
     fn with_key<R>(&self, key: &str, f: impl FnOnce(*mut c_void) -> R) -> Result<R> {
         let key_pv =
             unsafe { hermes__String__CreateFromUtf8(self.rt.raw, key.as_ptr(), key.len()) };
@@ -173,12 +161,6 @@ impl<'rt> Object<'rt> {
         let out = f(key_pv);
         unsafe { hermes__String__Release(key_pv) };
         Ok(out)
-    }
-
-    fn convert(&self, val: impl IntoJs<'rt>) -> Result<Value<'rt>> {
-        let v = val.into_js(self.rt)?;
-        same_runtime(self.rt, v.rt)?;
-        Ok(v)
     }
 
     // -- property access (string keys) -----------------------------------------
@@ -194,7 +176,7 @@ impl<'rt> Object<'rt> {
 
     /// Set a property by name. Accepts anything convertible with [`IntoJs`].
     pub fn set(&self, key: &str, val: impl IntoJs<'rt>) -> Result<()> {
-        let v = self.convert(val)?;
+        let v = into_js_checked(self.rt, val)?;
         let ok = self.with_key(key, |k| unsafe {
             hermes__Object__SetProperty__String(self.rt.raw, self.pv, k, &v.raw)
         })?;
@@ -240,7 +222,7 @@ impl<'rt> Object<'rt> {
     /// Set a property using a [`PropNameId`] key.
     pub fn set_with_propname(&self, key: &PropNameId<'rt>, val: impl IntoJs<'rt>) -> Result<()> {
         same_runtime(self.rt, key.rt)?;
-        let v = self.convert(val)?;
+        let v = into_js_checked(self.rt, val)?;
         let ok = unsafe {
             hermes__Object__SetProperty__PropNameID(self.rt.raw, self.pv, key.pv, &v.raw)
         };
@@ -287,7 +269,7 @@ impl<'rt> Object<'rt> {
     /// Set a property using a [`Value`] key (computed property access).
     pub fn set_with_value(&self, key: &Value<'rt>, val: impl IntoJs<'rt>) -> Result<()> {
         same_runtime(self.rt, key.rt)?;
-        let v = self.convert(val)?;
+        let v = into_js_checked(self.rt, val)?;
         let ok =
             unsafe { hermes__Object__SetProperty__Value(self.rt.raw, self.pv, &key.raw, &v.raw) };
         if !ok {
@@ -551,33 +533,13 @@ impl<'rt> Object<'rt> {
     }
 }
 
-impl Drop for Object<'_> {
-    fn drop(&mut self) {
-        unsafe { hermes__Object__Release(self.pv) }
-    }
-}
-
-// -- Into<Value> / TryFrom<Value> ---------------------------------------------
-
-impl<'rt> From<Object<'rt>> for Value<'rt> {
-    fn from(obj: Object<'rt>) -> Value<'rt> {
-        let obj = ManuallyDrop::new(obj);
-        Value {
-            raw: HermesValue {
-                kind: HermesValueKind_Object,
-                data: HermesValueData { pointer: obj.pv },
-            },
-            rt: obj.rt,
-        }
-    }
-}
-
-impl<'rt> TryFrom<Value<'rt>> for Object<'rt> {
-    type Error = Error;
-    fn try_from(val: Value<'rt>) -> Result<Self> {
-        val.into_object()
-    }
-}
+impl_handle!(
+    Object,
+    "object",
+    HermesValueKind_Object,
+    hermes__Object__Release,
+    into_object
+);
 
 impl std::fmt::Debug for Object<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

@@ -97,21 +97,15 @@ use crate::error::check_error;
 pub mod __private {
     use std::any::Any;
 
-    pub use libhermes_sys::{
-        HermesHostFunctionCallback, HermesRt, HermesValue, HermesValueData,
-        HermesValueKind_Undefined,
-    };
+    pub use libhermes_sys::{HermesRt, HermesValue};
 
-    pub use crate::error::Error;
     pub use crate::function::{FromJsArg, IntoJsRet};
-    use crate::{Function, Result, Runtime};
+    use crate::{Error, Function, Result, Runtime};
+    use libhermes_sys::HermesHostFunctionCallback;
 
     /// Return an undefined `HermesValue` (used as default for missing args).
     pub fn undefined_value() -> HermesValue {
-        HermesValue {
-            kind: HermesValueKind_Undefined,
-            data: HermesValueData { number: 0.0 },
-        }
+        crate::value::UNDEFINED
     }
 
     /// Borrow the argument array passed to a host function callback.
@@ -242,10 +236,10 @@ impl RuntimeConfig {
     pub fn builder() -> RuntimeConfigBuilder {
         let mut raw = std::mem::MaybeUninit::<HermesRuntimeConfig>::uninit();
         unsafe { hermes__RuntimeConfig__Default(raw.as_mut_ptr()) };
-        RuntimeConfigBuilder {
+        RuntimeConfigBuilder(RuntimeConfig {
             raw: unsafe { raw.assume_init() },
             gc_name: None,
-        }
+        })
     }
 }
 
@@ -256,21 +250,18 @@ impl Default for RuntimeConfig {
 }
 
 /// Builder for [`RuntimeConfig`].
-pub struct RuntimeConfigBuilder {
-    raw: HermesRuntimeConfig,
-    gc_name: Option<String>,
-}
+pub struct RuntimeConfigBuilder(RuntimeConfig);
 
 impl RuntimeConfigBuilder {
     /// Allow `eval()` and the `Function()` constructor. Default: `true`.
     pub fn enable_eval(mut self, v: bool) -> Self {
-        self.raw.enable_eval = v;
+        self.0.raw.enable_eval = v;
         self
     }
 
     /// Enable ES6 Proxy support. Default: `true`.
     pub fn es6_proxy(mut self, v: bool) -> Self {
-        self.raw.es6_proxy = v;
+        self.0.raw.es6_proxy = v;
         self
     }
 
@@ -280,86 +271,79 @@ impl RuntimeConfigBuilder {
     /// `intl` cargo feature, Apple platforms only); otherwise no `Intl`
     /// object exists regardless of this flag.
     pub fn intl(mut self, v: bool) -> Self {
-        self.raw.intl = v;
-        self
-    }
-
-    /// Has no effect: the microtask queue is always enabled, because Hermes no
-    /// longer supports disabling it.
-    #[deprecated(note = "the microtask queue is always enabled")]
-    pub fn microtask_queue(self, _v: bool) -> Self {
+        self.0.raw.intl = v;
         self
     }
 
     /// Enable generator support. Default: `true`.
     pub fn enable_generator(mut self, v: bool) -> Self {
-        self.raw.enable_generator = v;
+        self.0.raw.enable_generator = v;
         self
     }
 
     /// Enable ES6 block scoping semantics. Default: `false`.
     pub fn enable_block_scoping(mut self, v: bool) -> Self {
-        self.raw.enable_block_scoping = v;
+        self.0.raw.enable_block_scoping = v;
         self
     }
 
     /// Enable the `HermesInternal` object. Default: `true`.
     pub fn enable_hermes_internal(mut self, v: bool) -> Self {
-        self.raw.enable_hermes_internal = v;
+        self.0.raw.enable_hermes_internal = v;
         self
     }
 
     /// Enable HermesInternal test methods. Default: `false`.
     pub fn enable_hermes_internal_test_methods(mut self, v: bool) -> Self {
-        self.raw.enable_hermes_internal_test_methods = v;
+        self.0.raw.enable_hermes_internal_test_methods = v;
         self
     }
 
     /// Maximum number of registers. Default: `131072` (128K).
     pub fn max_num_registers(mut self, v: u32) -> Self {
-        self.raw.max_num_registers = v;
+        self.0.raw.max_num_registers = v;
         self
     }
 
     /// Enable JIT compilation. Default: `false`.
     pub fn enable_jit(mut self, v: bool) -> Self {
-        self.raw.enable_jit = v;
+        self.0.raw.enable_jit = v;
         self
     }
 
     /// Force JIT compilation on all functions. Default: `false`.
     pub fn force_jit(mut self, v: bool) -> Self {
-        self.raw.force_jit = v;
+        self.0.raw.force_jit = v;
         self
     }
 
     /// JIT compilation threshold (number of calls before JIT'ing). Default: `32`.
     pub fn jit_threshold(mut self, v: u32) -> Self {
-        self.raw.jit_threshold = v;
+        self.0.raw.jit_threshold = v;
         self
     }
 
     /// JIT memory limit in bytes. Default: `33554432` (32 MiB).
     pub fn jit_memory_limit(mut self, v: u32) -> Self {
-        self.raw.jit_memory_limit = v;
+        self.0.raw.jit_memory_limit = v;
         self
     }
 
     /// Enable async generators in eval. Default: `false`.
     pub fn enable_async_generators(mut self, v: bool) -> Self {
-        self.raw.enable_async_generators = v;
+        self.0.raw.enable_async_generators = v;
         self
     }
 
     /// Eagerly read bytecode into page cache (0-100). Default: `0`.
     pub fn bytecode_warmup_percent(mut self, v: u32) -> Self {
-        self.raw.bytecode_warmup_percent = v;
+        self.0.raw.bytecode_warmup_percent = v;
         self
     }
 
     /// Randomize stack placement, etc. Default: `false`.
     pub fn randomize_memory_layout(mut self, v: bool) -> Self {
-        self.raw.randomize_memory_layout = v;
+        self.0.raw.randomize_memory_layout = v;
         self
     }
 
@@ -367,41 +351,38 @@ impl RuntimeConfigBuilder {
     /// [`EventLoopControl`]. Has no effect until one is installed with
     /// [`Runtime::set_event_loop_control`]. Default: `false`.
     pub fn idle_time_gc(mut self, v: bool) -> Self {
-        self.raw.idle_time_gc = v;
+        self.0.raw.idle_time_gc = v;
         self
     }
 
     /// Initial JS heap size in bytes. Default: the engine default (32 MiB).
     pub fn init_heap_size(mut self, bytes: usize) -> Self {
-        self.raw.gc_init_heap_size = bytes;
+        self.0.raw.gc_init_heap_size = bytes;
         self
     }
 
     /// Maximum JS heap size in bytes. Allocation beyond it fails with an
     /// out-of-memory error. Default: the engine default (3 GiB).
     pub fn max_heap_size(mut self, bytes: usize) -> Self {
-        self.raw.gc_max_heap_size = bytes;
+        self.0.raw.gc_max_heap_size = bytes;
         self
     }
 
     /// A name for the GC, used in heap snapshots and stats.
     pub fn gc_name(mut self, name: &str) -> Self {
-        self.gc_name = Some(name.to_string());
+        self.0.gc_name = Some(name.to_string());
         self
     }
 
     /// Record GC statistics (see [`Runtime::heap_info`]). Default: `false`.
     pub fn record_gc_stats(mut self, v: bool) -> Self {
-        self.raw.gc_should_record_stats = v;
+        self.0.raw.gc_should_record_stats = v;
         self
     }
 
     /// Build the configuration.
     pub fn build(self) -> RuntimeConfig {
-        RuntimeConfig {
-            raw: self.raw,
-            gc_name: self.gc_name,
-        }
+        self.0
     }
 }
 
@@ -552,16 +533,9 @@ impl Runtime {
 
     /// Get a description of this runtime (e.g. "HermesRuntime").
     pub fn description(&self) -> String {
-        let mut len = 0usize;
-        let ptr = unsafe { hermes__Runtime__DescriptionAlloc(self.raw, &mut len) };
-        if ptr.is_null() {
-            unsafe { error::discard_pending_error(self.raw) };
-            return String::new();
-        }
-        let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) };
-        let s = String::from_utf8_lossy(bytes).into_owned();
-        unsafe { hermes__Free(ptr.cast()) };
-        s
+        string::read_utf8_lossy(self.raw, |len| unsafe {
+            hermes__Runtime__DescriptionAlloc(self.raw, len)
+        })
     }
 
     /// Check if this runtime supports debugging/inspection.
@@ -588,13 +562,6 @@ impl Runtime {
         InterruptHandle {
             raw: unsafe { hermes__Runtime__CreateInterruptHandle(self.raw) },
         }
-    }
-
-    /// Trigger a timeout from the current thread. Prefer
-    /// [`interrupt_handle`](Self::interrupt_handle) to interrupt from another
-    /// thread, since `Runtime` cannot be shared across threads.
-    pub fn async_trigger_timeout(&self) {
-        unsafe { hermes__Runtime__AsyncTriggerTimeout(self.raw) }
     }
 
     /// Queue a microtask (function) for later execution via [`drain_microtasks`](Self::drain_microtasks).
@@ -652,10 +619,7 @@ impl Runtime {
     /// Take the value most recently thrown by JavaScript (the one behind the
     /// last [`Error::JsException`]), if it has not been taken yet.
     pub fn take_last_exception(&self) -> Option<Value<'_>> {
-        let mut raw = HermesValue {
-            kind: HermesValueKind_Undefined,
-            data: HermesValueData { number: 0.0 },
-        };
+        let mut raw = value::UNDEFINED;
         if unsafe { hermes__Runtime__TakeLastException(self.raw, &mut raw) } {
             Some(unsafe { Value::from_raw(self, raw) })
         } else {
@@ -742,8 +706,12 @@ impl Runtime {
         unsafe { hermes__HermesBytecodeSanityCheck(data.as_ptr(), data.len()) }
     }
 
-    /// Prefetch Hermes bytecode into the page cache.
+    /// Prefetch Hermes bytecode into the page cache. Does nothing if `data`
+    /// is not Hermes bytecode.
     pub fn prefetch_bytecode(data: &[u8]) {
+        if !Self::is_hermes_bytecode(data) {
+            return;
+        }
         unsafe { hermes__PrefetchHermesBytecode(data.as_ptr(), data.len()) }
     }
 
@@ -761,8 +729,13 @@ impl Runtime {
     pub fn dump_sampled_trace_to_file(filename: &str) -> Result<()> {
         let c_str = std::ffi::CString::new(filename)
             .map_err(|_| Error::RuntimeError("filename contains a NUL byte".into()))?;
-        unsafe { hermes__DumpSampledTraceToFile(c_str.as_ptr()) }
-        Ok(())
+        if unsafe { hermes__DumpSampledTraceToFile(c_str.as_ptr()) } {
+            Ok(())
+        } else {
+            Err(Error::RuntimeError(format!(
+                "failed to write the sampled trace to {filename}"
+            )))
+        }
     }
 
     /// Set a global fatal error handler.
@@ -774,16 +747,26 @@ impl Runtime {
     }
 
     /// Get the bytecode epilogue from a Hermes bytecode blob.
-    /// Returns `None` if there is no epilogue.
+    /// Returns `None` if `data` is not Hermes bytecode or has no epilogue.
     pub fn get_bytecode_epilogue(data: &[u8]) -> Option<&[u8]> {
+        // The engine reads the file header without validating it.
+        if !Self::is_hermes_bytecode(data) {
+            return None;
+        }
         let mut epilogue_len: usize = 0;
         let ptr =
             unsafe { hermes__GetBytecodeEpilogue(data.as_ptr(), data.len(), &mut epilogue_len) };
         if ptr.is_null() || epilogue_len == 0 {
-            None
-        } else {
-            Some(unsafe { std::slice::from_raw_parts(ptr, epilogue_len) })
+            return None;
         }
+        // Only trust an epilogue that lies inside `data`.
+        let start = data.as_ptr() as usize;
+        let begin = ptr as usize;
+        let end = begin.checked_add(epilogue_len)?;
+        if begin < start || end > start + data.len() {
+            return None;
+        }
+        Some(unsafe { std::slice::from_raw_parts(ptr, epilogue_len) })
     }
 
     /// Check if the code coverage profiler is enabled.

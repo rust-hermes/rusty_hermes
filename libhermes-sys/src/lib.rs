@@ -259,16 +259,10 @@ unsafe extern "C" {
     pub fn hermes__Runtime__SetLastException(rt: *mut HermesRt, val: *mut HermesValue);
     /// Take the last thrown exception (owned). Returns false if none.
     pub fn hermes__Runtime__TakeLastException(rt: *mut HermesRt, out: *mut HermesValue) -> bool;
-    pub fn hermes__Runtime__HasLastException(rt: *const HermesRt) -> bool;
 
     /// Returns null on failure.
     pub fn hermes__Runtime__Global(rt: *mut HermesRt) -> *mut c_void;
 
-    pub fn hermes__Runtime__Description(
-        rt: *mut HermesRt,
-        buf: *mut c_char,
-        buf_len: usize,
-    ) -> usize;
     /// Allocated description (free with `hermes__Free`), or null.
     pub fn hermes__Runtime__DescriptionAlloc(rt: *mut HermesRt, out_len: *mut usize)
     -> *mut c_char;
@@ -328,13 +322,6 @@ unsafe extern "C" {
     pub fn hermes__PreparedJavaScript__Delete(prepared: *mut HermesPreparedJs);
 
     // -----------------------------------------------------------------------
-    // Scope (a no-op on Hermes; kept for JSI completeness)
-    // -----------------------------------------------------------------------
-
-    pub fn hermes__Scope__New(rt: *mut HermesRt) -> *mut c_void;
-    pub fn hermes__Scope__Delete(scope: *mut c_void);
-
-    // -----------------------------------------------------------------------
     // String
     // -----------------------------------------------------------------------
 
@@ -349,13 +336,6 @@ unsafe extern "C" {
         ascii: *const c_char,
         len: usize,
     ) -> *mut c_void;
-
-    pub fn hermes__String__ToUtf8(
-        rt: *mut HermesRt,
-        str: *const c_void,
-        buf: *mut c_char,
-        buf_len: usize,
-    ) -> usize;
 
     /// Single-pass conversion. Returns an allocated buffer (free with
     /// `hermes__Free`) and writes its length, or null on failure.
@@ -392,13 +372,6 @@ unsafe extern "C" {
     pub fn hermes__PropNameID__ForString(rt: *mut HermesRt, str: *const c_void) -> *mut c_void;
 
     pub fn hermes__PropNameID__ForSymbol(rt: *mut HermesRt, sym: *const c_void) -> *mut c_void;
-
-    pub fn hermes__PropNameID__ToUtf8(
-        rt: *mut HermesRt,
-        pni: *const c_void,
-        buf: *mut c_char,
-        buf_len: usize,
-    ) -> usize;
 
     pub fn hermes__PropNameID__ToUtf8Alloc(
         rt: *mut HermesRt,
@@ -740,7 +713,6 @@ unsafe extern "C" {
     // Execution time limit
     pub fn hermes__Runtime__WatchTimeLimit(rt: *mut HermesRt, timeout_ms: u32);
     pub fn hermes__Runtime__UnwatchTimeLimit(rt: *mut HermesRt);
-    pub fn hermes__Runtime__AsyncTriggerTimeout(rt: *mut HermesRt);
 
     /// Thread-safe interrupt handle. Triggering after the runtime was deleted
     /// is a no-op that returns false.
@@ -751,7 +723,8 @@ unsafe extern "C" {
     // Sampling profiler
     pub fn hermes__EnableSamplingProfiler();
     pub fn hermes__DisableSamplingProfiler();
-    pub fn hermes__DumpSampledTraceToFile(filename: *const c_char);
+    /// Returns false if the trace could not be written.
+    pub fn hermes__DumpSampledTraceToFile(filename: *const c_char) -> bool;
 
     // Fatal handler
     pub fn hermes__SetFatalHandler(handler: Option<HermesFatalHandler>);

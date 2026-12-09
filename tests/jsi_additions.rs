@@ -358,3 +358,55 @@ fn task_refuses_to_run_on_another_runtime() {
     drop(rt1);
     assert!(tasks.pop().unwrap().run(&rt2).is_err());
 }
+
+// -- handle ergonomics --------------------------------------------------------
+
+#[test]
+fn uint8array_derefs_to_typed_array() {
+    let rt = Runtime::new().unwrap();
+    let arr = Uint8Array::from_bytes(&rt, &[1, 2, 3]).unwrap();
+    let typed: &rusty_hermes::TypedArray = &arr;
+    assert!(typed.is_uint8_array());
+    assert_eq!(typed.length().unwrap(), 3);
+    assert_eq!(arr.to_bytes().unwrap(), vec![1, 2, 3]);
+    assert_eq!(arr.to_vec().unwrap(), arr.to_bytes().unwrap());
+    assert!(std::ptr::eq(arr.runtime(), &rt));
+
+    let dup = arr.duplicate();
+    dup.write(0, &[9]).unwrap();
+    assert_eq!(arr.to_vec().unwrap(), vec![9, 2, 3]);
+    let as_typed: rusty_hermes::TypedArray = dup.into();
+    assert_eq!(as_typed.to_bytes().unwrap(), vec![9, 2, 3]);
+}
+
+#[test]
+fn borrowed_handles_convert_into_js() {
+    let rt = Runtime::new().unwrap();
+    let global = rt.global();
+    let sym = rt.eval("Symbol('s')").unwrap().into_symbol().unwrap();
+    let big = rusty_hermes::BigInt::from_i64(&rt, 7);
+    let buf = ArrayBuffer::new(&rt, 2).unwrap();
+    let bytes = Uint8Array::from_bytes(&rt, &[5]).unwrap();
+    let typed: rusty_hermes::TypedArray = Uint8Array::from_bytes(&rt, &[6]).unwrap().into();
+
+    global.set("sym", &sym).unwrap();
+    global.set("big", &big).unwrap();
+    global.set("buf", &buf).unwrap();
+    global.set("bytes", &bytes).unwrap();
+    global.set("typed", &typed).unwrap();
+
+    let ok = rt
+        .eval(
+            "typeof sym === 'symbol' && big === 7n && buf.byteLength === 2 \
+             && bytes[0] === 5 && typed[0] === 6",
+        )
+        .unwrap();
+    assert_eq!(ok.as_bool(), Some(true));
+
+    // The borrowed handles stay usable.
+    assert!(sym.strict_equals(&rt.eval("sym").unwrap().into_symbol().unwrap()));
+    assert_eq!(big.truncate_to_i64(), 7);
+    assert_eq!(buf.size(), 2);
+    assert_eq!(bytes.to_vec().unwrap(), vec![5]);
+    assert_eq!(typed.to_bytes().unwrap(), vec![6]);
+}

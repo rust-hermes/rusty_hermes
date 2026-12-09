@@ -2,7 +2,8 @@ use std::ffi::c_void;
 
 use libhermes_sys::*;
 
-use crate::error::{Error, Result, check_error};
+use crate::error::Result;
+use crate::string::{ensure_ascii, read_utf8};
 use crate::{JsString, Runtime, Symbol, expect_handle, handle_result};
 
 /// A JavaScript property name identifier.
@@ -26,12 +27,7 @@ impl<'rt> PropNameId<'rt> {
     /// Create a property name from an ASCII string. Fails if the input is not
     /// pure ASCII.
     pub fn from_ascii(rt: &'rt Runtime, s: &str) -> Result<Self> {
-        if !s.is_ascii() {
-            return Err(Error::TypeError {
-                expected: "ASCII string",
-                got: "non-ASCII string",
-            });
-        }
+        ensure_ascii(s)?;
         let pv = unsafe { hermes__PropNameID__ForAscii(rt.raw, s.as_ptr().cast(), s.len()) };
         Ok(PropNameId {
             pv: handle_result(rt, pv, "PropNameId::from_ascii")?,
@@ -66,17 +62,9 @@ impl<'rt> PropNameId<'rt> {
 
     /// Get the UTF-8 string representation.
     pub fn to_rust_string(&self) -> Result<String> {
-        let mut len = 0usize;
-        let ptr = unsafe { hermes__PropNameID__ToUtf8Alloc(self.rt.raw, self.pv, &mut len) };
-        if ptr.is_null() {
-            check_error(self.rt.raw)?;
-            return Err(Error::RuntimeError(
-                "property name conversion failed".into(),
-            ));
-        }
-        let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) }.to_vec();
-        unsafe { hermes__Free(ptr.cast()) };
-        String::from_utf8(bytes).map_err(|e| Error::RuntimeError(e.to_string()))
+        read_utf8(self.rt.raw, "property name conversion", |len| unsafe {
+            hermes__PropNameID__ToUtf8Alloc(self.rt.raw, self.pv, len)
+        })
     }
 
     /// Check if two property names are equal.

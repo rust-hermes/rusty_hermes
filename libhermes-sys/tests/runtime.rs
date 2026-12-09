@@ -49,17 +49,10 @@ fn eval_string_result() {
         let result = eval(rt, b"'hello' + ' ' + 'world'");
         assert_eq!(result.kind, HermesValueKind_String);
 
-        // Two-call conversion.
-        let needed = hermes__String__ToUtf8(rt, result.data.pointer, std::ptr::null_mut(), 0);
-        assert_eq!(needed, 11); // "hello world"
-        let mut buf = vec![0u8; needed + 1];
-        hermes__String__ToUtf8(rt, result.data.pointer, buf.as_mut_ptr().cast(), buf.len());
-        assert_eq!(std::str::from_utf8(&buf[..needed]).unwrap(), "hello world");
-
-        // Single-pass conversion.
         let mut len = 0usize;
         let owned = hermes__String__ToUtf8Alloc(rt, result.data.pointer, &mut len);
         assert!(!owned.is_null());
+        assert_eq!(len, 11); // "hello world"
         let bytes = std::slice::from_raw_parts(owned.cast::<u8>(), len);
         assert_eq!(std::str::from_utf8(bytes).unwrap(), "hello world");
         hermes__Free(owned.cast());

@@ -1,12 +1,11 @@
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::marker::PhantomData;
-use std::mem::ManuallyDrop;
 
 use libhermes_sys::*;
 
 use crate::error::{Error, Result, check_error};
-use crate::value::Value;
+use crate::value::impl_handle;
 use crate::{Runtime, handle_result};
 
 /// A JavaScript ArrayBuffer handle.
@@ -53,19 +52,6 @@ impl<'rt> ArrayBuffer<'rt> {
             pv: handle_result(rt, pv, "ArrayBuffer::new")?,
             rt,
         })
-    }
-
-    /// The runtime this buffer belongs to.
-    pub fn runtime(&self) -> &'rt Runtime {
-        self.rt
-    }
-
-    /// Create a second handle to the same buffer.
-    pub fn duplicate(&self) -> ArrayBuffer<'rt> {
-        ArrayBuffer {
-            pv: crate::value::clone_pv(self.rt, HermesValueKind_Object, self.pv),
-            rt: self.rt,
-        }
     }
 
     /// Size of the buffer in bytes (0 if detached).
@@ -160,32 +146,14 @@ impl std::fmt::Debug for MutableBuffer {
     }
 }
 
-impl Drop for ArrayBuffer<'_> {
-    fn drop(&mut self) {
-        // ArrayBuffer is an Object; release with Object release.
-        unsafe { hermes__Object__Release(self.pv) }
-    }
-}
-
-impl<'rt> From<ArrayBuffer<'rt>> for Value<'rt> {
-    fn from(buf: ArrayBuffer<'rt>) -> Value<'rt> {
-        let buf = ManuallyDrop::new(buf);
-        Value {
-            raw: HermesValue {
-                kind: HermesValueKind_Object,
-                data: HermesValueData { pointer: buf.pv },
-            },
-            rt: buf.rt,
-        }
-    }
-}
-
-impl<'rt> TryFrom<Value<'rt>> for ArrayBuffer<'rt> {
-    type Error = Error;
-    fn try_from(val: Value<'rt>) -> Result<Self> {
-        val.into_array_buffer()
-    }
-}
+// An ArrayBuffer is an Object, so it is released as one.
+impl_handle!(
+    ArrayBuffer,
+    "buffer",
+    HermesValueKind_Object,
+    hermes__Object__Release,
+    into_array_buffer
+);
 
 impl std::fmt::Debug for ArrayBuffer<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
