@@ -498,8 +498,15 @@ fn object_native_state_typed() {
     obj.set_native_state(Flag(dropped.clone())).unwrap();
     assert!(!dropped.get());
     obj.set_native_state(1u8).unwrap();
-    // The old state is a GC-managed cell; it is freed on the next collection.
-    rt.collect_garbage("test").unwrap();
+    // The old state is a GC-managed cell. Hades may finalize it on a
+    // background thread, so allow a few collections.
+    for _ in 0..20 {
+        rt.collect_garbage("test").unwrap();
+        if dropped.get() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     assert!(dropped.get());
     assert_eq!(*obj.native_state::<u8>().unwrap(), 1);
 }
