@@ -4,21 +4,19 @@ on:
     branches: ["main"]
 env:
   CARGO_TERM_COLOR: always
+  SCCACHE_GHA_ENABLED: "true"
+  RUSTC_WRAPPER: sccache
+  CMAKE_C_COMPILER_LAUNCHER: sccache
+  CMAKE_CXX_COMPILER_LAUNCHER: sccache
 jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           submodules: true
       - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build libicu-dev zip libreadline-dev
-      - name: Hermes submodule revision
-        id: hermes
-        run: echo "rev=$(git -C libhermes-sys/hermes rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
-        with:
-          path: target/debug/build/libhermes-sys-*/out
-          key: hermes-ubuntu-24.04-${{ steps.hermes.outputs.rev }}-${{ hashFiles('libhermes-sys/build.rs') }}
+      - uses: mozilla-actions/sccache-action@v0.0.9
       - name: Build Docs
         run: cargo doc --no-deps
       - name: Add redirect

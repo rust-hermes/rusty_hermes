@@ -1,13 +1,13 @@
 # A crate that depends only on `rusty_hermes`, exactly like a user would.
 # Compiling it proves the derive and attribute macros resolve without a direct
-# dependency on libhermes-sys.
+# dependency on libhermes-sys. It is a workspace member so it shares the
+# lockfile and target dir (and therefore the Hermes build).
 [package]
 name = "downstream"
 version = "0.0.0"
 edition = "2024"
 publish = false
 
-[workspace]
 
 [dependencies]
 rusty_hermes = { path = "../.." }

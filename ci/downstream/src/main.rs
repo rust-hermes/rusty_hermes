@@ -14,7 +14,10 @@ struct Tagged<T> {
 
 #[hermes_op]
 fn shift(p: Point, dx: f64) -> Point {
-    Point { x: p.x + dx, y: p.y }
+    Point {
+        x: p.x + dx,
+        y: p.y,
+    }
 }
 
 fn main() {
@@ -24,7 +27,10 @@ fn main() {
     let p: Point = rusty_hermes::FromJs::from_js(&rt, &moved).unwrap();
     assert_eq!(p, Point { x: 11.0, y: 2.0 });
 
-    let t = Tagged { inner: vec![1.0, 2.0], tag: "t".to_string() };
+    let t = Tagged {
+        inner: vec![1.0, 2.0],
+        tag: "t".to_string(),
+    };
     let v = rusty_hermes::IntoJs::into_js(t, &rt).unwrap();
     let back: Tagged<Vec<f64>> = rusty_hermes::FromJs::from_js(&rt, &v).unwrap();
     assert_eq!(back.inner, vec![1.0, 2.0]);
