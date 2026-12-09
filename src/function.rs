@@ -5,7 +5,7 @@ use libhermes_sys::*;
 
 use crate::convert::{FromJs, IntoJs};
 use crate::error::{Error, Result, check_error};
-use crate::value::Value;
+use crate::value::{UNDEFINED, Value, impl_handle, raw_args};
 use crate::{Runtime, handle_result, same_runtime};
 
 /// A JavaScript function handle.
@@ -144,32 +144,10 @@ impl<'rt> Function<'rt> {
         })
     }
 
-    /// The runtime this function belongs to.
-    pub fn runtime(&self) -> &'rt Runtime {
-        self.rt
-    }
-
-    /// Create a second handle to the same function.
-    pub fn duplicate(&self) -> Function<'rt> {
-        Function {
-            pv: crate::value::clone_pv(self.rt, HermesValueKind_Object, self.pv),
-            rt: self.rt,
-        }
-    }
-
-    fn raw_args(&self, args: &[Value<'rt>]) -> Result<Vec<HermesValue>> {
-        args.iter()
-            .map(|a| same_runtime(self.rt, a.rt).map(|_| a.raw))
-            .collect()
-    }
-
     /// Call this function with `undefined` as `this`.
     pub fn call(&self, args: &[Value<'rt>]) -> Result<Value<'rt>> {
-        let c_args = self.raw_args(args)?;
-        let this = HermesValue {
-            kind: HermesValueKind_Undefined,
-            data: HermesValueData { number: 0.0 },
-        };
+        let c_args = raw_args(self.rt, args)?;
+        let this = UNDEFINED;
         let raw = unsafe {
             hermes__Function__Call(self.rt.raw, self.pv, &this, c_args.as_ptr(), c_args.len())
         };
@@ -179,7 +157,7 @@ impl<'rt> Function<'rt> {
 
     /// Call as a constructor (`new Func(...args)`).
     pub fn call_as_constructor(&self, args: &[Value<'rt>]) -> Result<Value<'rt>> {
-        let c_args = self.raw_args(args)?;
+        let c_args = raw_args(self.rt, args)?;
         let raw = unsafe {
             hermes__Function__CallAsConstructor(self.rt.raw, self.pv, c_args.as_ptr(), c_args.len())
         };
@@ -193,7 +171,7 @@ impl<'rt> Function<'rt> {
     /// `undefined`.
     pub fn call_with_this(&self, this: &Value<'rt>, args: &[Value<'rt>]) -> Result<Value<'rt>> {
         same_runtime(self.rt, this.rt)?;
-        let c_args = self.raw_args(args)?;
+        let c_args = raw_args(self.rt, args)?;
         let raw = unsafe {
             hermes__Function__Call(
                 self.rt.raw,
@@ -212,33 +190,13 @@ impl<'rt> Function<'rt> {
     }
 }
 
-impl Drop for Function<'_> {
-    fn drop(&mut self) {
-        unsafe { hermes__Function__Release(self.pv) }
-    }
-}
-
-// -- Into<Value> / TryFrom<Value> ---------------------------------------------
-
-impl<'rt> From<Function<'rt>> for Value<'rt> {
-    fn from(f: Function<'rt>) -> Value<'rt> {
-        let f = ManuallyDrop::new(f);
-        Value {
-            raw: HermesValue {
-                kind: HermesValueKind_Object,
-                data: HermesValueData { pointer: f.pv },
-            },
-            rt: f.rt,
-        }
-    }
-}
-
-impl<'rt> TryFrom<Value<'rt>> for Function<'rt> {
-    type Error = Error;
-    fn try_from(val: Value<'rt>) -> Result<Self> {
-        val.into_function()
-    }
-}
+impl_handle!(
+    Function,
+    "function",
+    HermesValueKind_Object,
+    hermes__Function__Release,
+    into_function
+);
 
 impl std::fmt::Debug for Function<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

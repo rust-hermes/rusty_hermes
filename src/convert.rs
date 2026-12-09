@@ -28,11 +28,27 @@ impl<'rt> IntoJs<'rt> for &Value<'rt> {
     }
 }
 
+/// Convert `val` for use on `rt`, rejecting values that belong to another
+/// runtime.
+pub(crate) fn into_js_checked<'rt>(rt: &'rt Runtime, val: impl IntoJs<'rt>) -> Result<Value<'rt>> {
+    let v = val.into_js(rt)?;
+    crate::same_runtime(rt, v.rt)?;
+    Ok(v)
+}
+
+// Handles convert by value (moving the handle) and by reference (duplicating
+// it).
 macro_rules! impl_into_js_for_handles {
     ($($ty:ident),*) => { $(
         impl<'rt> IntoJs<'rt> for $ty<'rt> {
             fn into_js(self, _rt: &'rt Runtime) -> Result<Value<'rt>> {
                 Ok(self.into())
+            }
+        }
+
+        impl<'rt> IntoJs<'rt> for &$ty<'rt> {
+            fn into_js(self, _rt: &'rt Runtime) -> Result<Value<'rt>> {
+                Ok(self.duplicate().into())
             }
         }
     )* };
@@ -49,30 +65,6 @@ impl_into_js_for_handles!(
     TypedArray,
     Uint8Array
 );
-
-impl<'rt> IntoJs<'rt> for &Object<'rt> {
-    fn into_js(self, _rt: &'rt Runtime) -> Result<Value<'rt>> {
-        Ok(self.duplicate().into())
-    }
-}
-
-impl<'rt> IntoJs<'rt> for &Function<'rt> {
-    fn into_js(self, _rt: &'rt Runtime) -> Result<Value<'rt>> {
-        Ok(self.duplicate().into())
-    }
-}
-
-impl<'rt> IntoJs<'rt> for &Array<'rt> {
-    fn into_js(self, _rt: &'rt Runtime) -> Result<Value<'rt>> {
-        Ok(self.duplicate().into())
-    }
-}
-
-impl<'rt> IntoJs<'rt> for &JsString<'rt> {
-    fn into_js(self, _rt: &'rt Runtime) -> Result<Value<'rt>> {
-        Ok(self.duplicate().into())
-    }
-}
 
 impl<'rt> IntoJs<'rt> for () {
     fn into_js(self, rt: &'rt Runtime) -> Result<Value<'rt>> {

@@ -1,10 +1,9 @@
 use std::ffi::c_void;
-use std::mem::ManuallyDrop;
 
 use libhermes_sys::*;
 
 use crate::error::{Error, Result};
-use crate::value::Value;
+use crate::value::impl_handle;
 use crate::{JsString, Runtime, expect_handle, handle_result};
 
 /// A JavaScript BigInt handle.
@@ -27,19 +26,6 @@ impl<'rt> BigInt<'rt> {
         BigInt {
             pv: expect_handle(rt, pv, "BigInt::from_u64"),
             rt,
-        }
-    }
-
-    /// The runtime this BigInt belongs to.
-    pub fn runtime(&self) -> &'rt Runtime {
-        self.rt
-    }
-
-    /// Create a second handle to the same BigInt.
-    pub fn duplicate(&self) -> BigInt<'rt> {
-        BigInt {
-            pv: crate::value::clone_pv(self.rt, HermesValueKind_BigInt, self.pv),
-            rt: self.rt,
         }
     }
 
@@ -89,31 +75,13 @@ impl<'rt> BigInt<'rt> {
     }
 }
 
-impl Drop for BigInt<'_> {
-    fn drop(&mut self) {
-        unsafe { hermes__BigInt__Release(self.pv) }
-    }
-}
-
-impl<'rt> From<BigInt<'rt>> for Value<'rt> {
-    fn from(bi: BigInt<'rt>) -> Value<'rt> {
-        let bi = ManuallyDrop::new(bi);
-        Value {
-            raw: HermesValue {
-                kind: HermesValueKind_BigInt,
-                data: HermesValueData { pointer: bi.pv },
-            },
-            rt: bi.rt,
-        }
-    }
-}
-
-impl<'rt> TryFrom<Value<'rt>> for BigInt<'rt> {
-    type Error = Error;
-    fn try_from(val: Value<'rt>) -> Result<Self> {
-        val.into_bigint()
-    }
-}
+impl_handle!(
+    BigInt,
+    "BigInt",
+    HermesValueKind_BigInt,
+    hermes__BigInt__Release,
+    into_bigint
+);
 
 impl std::fmt::Debug for BigInt<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

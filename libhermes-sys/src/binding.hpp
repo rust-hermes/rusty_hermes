@@ -199,14 +199,12 @@ void hermes__Runtime__SetPendingErrorValue(
 // embedder can inspect it after an error was reported.
 void hermes__Runtime__SetLastException(HermesRt* rt, struct HermesValue* val);
 bool hermes__Runtime__TakeLastException(HermesRt* rt, struct HermesValue* out);
-bool hermes__Runtime__HasLastException(const HermesRt* rt);
 
 // Global object (returns Object PointerValue*, or NULL on failure).
 void* hermes__Runtime__Global(HermesRt* rt);
 
-// Runtime info
-size_t hermes__Runtime__Description(HermesRt* rt, char* buf, size_t buf_len);
-// Allocated description (free with hermes__Free). NULL on failure.
+// Runtime info. The description is allocated (free with hermes__Free); NULL
+// on failure.
 char* hermes__Runtime__DescriptionAlloc(HermesRt* rt, size_t* out_len);
 bool hermes__Runtime__IsInspectable(HermesRt* rt);
 
@@ -261,13 +259,6 @@ struct HermesValue hermes__Runtime__EvaluatePreparedJavaScript(
 void hermes__PreparedJavaScript__Delete(HermesPreparedJs* prepared);
 
 // ---------------------------------------------------------------------------
-// Scope (a no-op on Hermes; kept for JSI completeness)
-// ---------------------------------------------------------------------------
-
-void* hermes__Scope__New(HermesRt* rt);
-void hermes__Scope__Delete(void* scope);
-
-// ---------------------------------------------------------------------------
 // String
 // ---------------------------------------------------------------------------
 
@@ -280,14 +271,6 @@ void* hermes__String__CreateFromAscii(
     HermesRt* rt,
     const char* ascii,
     size_t len);
-
-// Writes UTF-8 into buf. Returns the number of bytes needed (excluding NUL).
-// If buf is NULL or buf_len is 0, just returns the required size.
-size_t hermes__String__ToUtf8(
-    HermesRt* rt,
-    const void* str,
-    char* buf,
-    size_t buf_len);
 
 // Single-pass conversion: returns an allocated UTF-8 buffer (free with
 // hermes__Free) and writes its length, or NULL on failure.
@@ -314,12 +297,6 @@ void* hermes__PropNameID__ForUtf8(
     size_t len);
 void* hermes__PropNameID__ForString(HermesRt* rt, const void* str);
 void* hermes__PropNameID__ForSymbol(HermesRt* rt, const void* sym);
-
-size_t hermes__PropNameID__ToUtf8(
-    HermesRt* rt,
-    const void* pni,
-    char* buf,
-    size_t buf_len);
 
 char* hermes__PropNameID__ToUtf8Alloc(
     HermesRt* rt,
@@ -608,7 +585,6 @@ bool hermes__HermesBytecodeSanityCheck(const uint8_t* data, size_t len);
 // Execution time limit
 void hermes__Runtime__WatchTimeLimit(HermesRt* rt, uint32_t timeout_ms);
 void hermes__Runtime__UnwatchTimeLimit(HermesRt* rt);
-void hermes__Runtime__AsyncTriggerTimeout(HermesRt* rt);
 
 // Thread-safe interrupt handle. Triggering after the runtime was deleted is
 // a no-op that returns false.
@@ -619,7 +595,8 @@ void hermes__InterruptHandle__Delete(HermesInterruptHandle* handle);
 // Sampling profiler
 void hermes__EnableSamplingProfiler(void);
 void hermes__DisableSamplingProfiler(void);
-void hermes__DumpSampledTraceToFile(const char* filename);
+// Returns false if the trace could not be written.
+bool hermes__DumpSampledTraceToFile(const char* filename);
 
 // Fatal handler
 void hermes__SetFatalHandler(HermesFatalHandler handler);

@@ -1062,3 +1062,158 @@ fn intl_is_available_with_the_feature() {
         "1,234.5"
     );
 }
+
+// -- previously uncovered public API -----------------------------------------
+
+#[test]
+fn function_call_as_constructor() {
+    let rt = Runtime::new().unwrap();
+    rt.eval("function Point(x, y) { this.x = x; this.y = y; }")
+        .unwrap();
+    let point = rt.global().get("Point").unwrap();
+    let ctor = point.duplicate().into_function().unwrap();
+    let args = [Value::from_number(&rt, 1.0), Value::from_number(&rt, 2.0)];
+    let obj = ctor
+        .call_as_constructor(&args)
+        .unwrap()
+        .into_object()
+        .unwrap();
+    assert_eq!(obj.get("x").unwrap().as_number(), Some(1.0));
+    assert_eq!(obj.get("y").unwrap().as_number(), Some(2.0));
+    assert!(obj.instance_of(&point.into_object().unwrap()).unwrap());
+}
+
+#[test]
+fn function_call_as_constructor_propagates_throws() {
+    let rt = Runtime::new().unwrap();
+    let ctor = rt
+        .eval("(function() { throw new RangeError('nope'); })")
+        .unwrap()
+        .into_function()
+        .unwrap();
+    match ctor.call_as_constructor(&[]).unwrap_err() {
+        rusty_hermes::Error::JsException { name, message, .. } => {
+            assert_eq!(name.as_deref(), Some("RangeError"));
+            assert_eq!(message, "nope");
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[test]
+fn function_call_as_constructor_rejects_foreign_args() {
+    let rt = Runtime::new().unwrap();
+    let other = Runtime::new().unwrap();
+    let ctor = rt.eval("(function() {})").unwrap().into_function().unwrap();
+    let err = ctor
+        .call_as_constructor(&[Value::from_number(&other, 1.0)])
+        .unwrap_err();
+    assert!(err.to_string().contains("different runtime"), "{err}");
+}
+
+#[test]
+fn eval_with_url_names_the_script_in_stack_traces() {
+    let rt = Runtime::new().unwrap();
+    let err = rt
+        .eval_with_url("throw new Error('boom')", "my-script.js")
+        .unwrap_err();
+    match err {
+        rusty_hermes::Error::JsException {
+            stack: Some(stack), ..
+        } => assert!(stack.contains("my-script.js"), "{stack}"),
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[test]
+fn eval_with_source_map() {
+    let rt = Runtime::new().unwrap();
+    // A minimal valid source map: generated line 1 maps to orig.ts line 1.
+    let map =
+        br#"{"version":3,"file":"out.js","sources":["orig.ts"],"names":[],"mappings":"AAAA"}"#;
+    let v = rt.eval_with_source_map("20 + 22", map, "out.js").unwrap();
+    assert_eq!(v.as_number(), Some(42.0));
+
+    // Stack traces are mapped back through the source map.
+    let err = rt
+        .eval_with_source_map("throw new Error('boom')", map, "out.js")
+        .unwrap_err();
+    match err {
+        rusty_hermes::Error::JsException {
+            stack: Some(stack),
+            message,
+            ..
+        } => {
+            assert_eq!(message, "boom");
+            assert!(stack.contains("orig.ts"), "{stack}");
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[test]
+fn eval_with_invalid_source_map_fails() {
+    let rt = Runtime::new().unwrap();
+    assert!(
+        rt.eval_with_source_map("1", b"not a source map", "out.js")
+            .is_err()
+    );
+}
+
+#[test]
+fn object_is_array_buffer() {
+    let rt = Runtime::new().unwrap();
+    let buf = rt
+        .eval("new ArrayBuffer(4)")
+        .unwrap()
+        .into_object()
+        .unwrap();
+    assert!(buf.is_array_buffer());
+    let plain = rt.eval("({})").unwrap().into_object().unwrap();
+    assert!(!plain.is_array_buffer());
+    let view = rt.eval("new Uint8Array(4)").unwrap().into_object().unwrap();
+    assert!(!view.is_array_buffer());
+    assert!(view.is_typed_array());
+}
+
+#[test]
+fn runtime_as_raw_round_trips() {
+    let rt = Runtime::new().unwrap();
+    let raw = rt.as_raw();
+    assert!(!raw.is_null());
+    let borrowed = unsafe { Runtime::borrow_raw(raw) };
+    assert_eq!(borrowed.eval("6 * 7").unwrap().as_number(), Some(42.0));
+    assert_eq!(borrowed.as_raw(), raw);
+}
+
+#[test]
+fn bytecode_helpers_ignore_non_bytecode() {
+    // Neither helper may read past a buffer that is not Hermes bytecode.
+    for data in [&b""[..], b"x", b"not bytecode"] {
+        assert!(Runtime::get_bytecode_epilogue(data).is_none());
+        Runtime::prefetch_bytecode(data);
+    }
+}
+
+#[test]
+fn sampling_profiler_dumps_a_trace() {
+    let rt = Runtime::new().unwrap();
+    Runtime::enable_sampling_profiler();
+    rt.register_for_profiling();
+    rt.eval("let s = 0; for (let i = 0; i < 100000; i++) { s += i; } s")
+        .unwrap();
+    let path = std::env::temp_dir().join(format!("rusty_hermes_trace_{}.json", std::process::id()));
+    Runtime::dump_sampled_trace_to_file(path.to_str().unwrap()).unwrap();
+    rt.unregister_for_profiling();
+    Runtime::disable_sampling_profiler();
+    assert!(std::fs::metadata(&path).unwrap().len() > 0);
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn dump_sampled_trace_rejects_bad_paths() {
+    assert!(Runtime::dump_sampled_trace_to_file("has\0nul").is_err());
+    assert!(
+        Runtime::dump_sampled_trace_to_file("/nonexistent-dir/rusty_hermes/trace.json").is_err()
+    );
+}

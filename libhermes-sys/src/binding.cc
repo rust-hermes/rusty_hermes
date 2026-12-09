@@ -21,7 +21,6 @@
 #include <jsi/instrumentation.h>
 #include <jsi/jsi.h>
 
-#include <cassert>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -227,6 +226,15 @@ static char* dup_bytes(const char* s, size_t len) {
   return p;
 }
 
+// Copy `s` into a buffer the caller frees with hermes__Free and write its
+// length. Throws std::bad_alloc if the allocation fails.
+static char* alloc_string(const std::string& s, size_t* out_len) {
+  char* out = dup_bytes(s.data(), s.size());
+  if (!out) throw std::bad_alloc();
+  *out_len = s.size();
+  return out;
+}
+
 static void set_native_error(HermesRt* hrt, const char* msg) {
   hrt->clearError();
   hrt->pending_error_message = dup_bytes(msg, strlen(msg));
@@ -291,24 +299,9 @@ static void set_js_error(HermesRt* hrt, const jsi::JSError& e) {
 #define HERMES_CATCH_PTR(hrt) HERMES_CATCH_RET(hrt, nullptr)
 #define HERMES_CATCH_BOOL(hrt) HERMES_CATCH_RET(hrt, false)
 #define HERMES_CATCH_ZERO(hrt) HERMES_CATCH_RET(hrt, 0)
-#define HERMES_CATCH_VOID(hrt)                        \
-  }                                                   \
-  catch (const jsi::JSError& e) {                     \
-    set_js_error(hrt, e);                             \
-    return;                                           \
-  }                                                   \
-  catch (const ::hermes::vm::JSOutOfMemoryError& e) { \
-    set_oom_error(hrt, e.what());                     \
-    return;                                           \
-  }                                                   \
-  catch (const std::exception& e) {                   \
-    set_native_error(hrt, e.what());                  \
-    return;                                           \
-  }                                                   \
-  catch (...) {                                       \
-    set_native_error(hrt, "unknown C++ exception");   \
-    return;                                           \
-  }
+// `return ;` is a valid statement, so the void case needs no copy of the
+// catch chain.
+#define HERMES_CATCH_VOID(hrt) HERMES_CATCH_RET(hrt, )
 
 // ---------------------------------------------------------------------------
 // Conversion helpers between C HermesValue and C++ jsi::Value
@@ -366,25 +359,36 @@ class Borrowed {
   T val_;
 };
 
+// Fill `out` from a primitive jsi::Value. Returns false for pointer kinds.
+static bool primitive_to_c(const jsi::Value& value, HermesValue& out) {
+  if (value.isUndefined()) {
+    out.kind = HermesValueKind_Undefined;
+    out.data.number = 0;
+  } else if (value.isNull()) {
+    out.kind = HermesValueKind_Null;
+    out.data.number = 0;
+  } else if (value.isBool()) {
+    out.kind = HermesValueKind_Boolean;
+    out.data.boolean = value.getBool();
+  } else if (value.isNumber()) {
+    out.kind = HermesValueKind_Number;
+    out.data.number = value.getNumber();
+  } else {
+    return false;
+  }
+  return true;
+}
+
 // Convert a jsi::Value into a C HermesValue, transferring ownership of
 // any PointerValue to the caller. Uses JSI's rvalue getters, which move the
 // PointerValue out of the Value, so no layout assumptions about jsi::Value
 // are needed.
 static HermesValue jsi_value_to_c(jsi::Runtime& runtime, jsi::Value&& val) {
   HermesValue result;
-  if (val.isUndefined()) {
-    result.kind = HermesValueKind_Undefined;
-    result.data.number = 0;
-  } else if (val.isNull()) {
-    result.kind = HermesValueKind_Null;
-    result.data.number = 0;
-  } else if (val.isBool()) {
-    result.kind = HermesValueKind_Boolean;
-    result.data.boolean = val.getBool();
-  } else if (val.isNumber()) {
-    result.kind = HermesValueKind_Number;
-    result.data.number = val.getNumber();
-  } else if (val.isSymbol()) {
+  if (primitive_to_c(val, result)) {
+    return result;
+  }
+  if (val.isSymbol()) {
     result.kind = HermesValueKind_Symbol;
     result.data.pointer = steal_pointer(std::move(val).getSymbol(runtime));
   } else if (val.isBigInt()) {
@@ -463,31 +467,20 @@ static jsi::Value owned_c_to_jsi(const HermesValue& val) {
 // arguments to C callbacks).
 static HermesValue borrow_value(const jsi::Value& value) {
   HermesValue c_val;
-  if (value.isUndefined()) {
-    c_val.kind = HermesValueKind_Undefined;
-    c_val.data.number = 0;
-  } else if (value.isNull()) {
-    c_val.kind = HermesValueKind_Null;
-    c_val.data.number = 0;
-  } else if (value.isBool()) {
-    c_val.kind = HermesValueKind_Boolean;
-    c_val.data.boolean = value.getBool();
-  } else if (value.isNumber()) {
-    c_val.kind = HermesValueKind_Number;
-    c_val.data.number = value.getNumber();
-  } else {
-    if (value.isString()) {
-      c_val.kind = HermesValueKind_String;
-    } else if (value.isObject()) {
-      c_val.kind = HermesValueKind_Object;
-    } else if (value.isSymbol()) {
-      c_val.kind = HermesValueKind_Symbol;
-    } else {
-      c_val.kind = HermesValueKind_BigInt;
-    }
-    c_val.data.pointer = const_cast<void*>(
-        static_cast<const void*>(RuntimeAccessor::getPointerValue(value)));
+  if (primitive_to_c(value, c_val)) {
+    return c_val;
   }
+  if (value.isString()) {
+    c_val.kind = HermesValueKind_String;
+  } else if (value.isObject()) {
+    c_val.kind = HermesValueKind_Object;
+  } else if (value.isSymbol()) {
+    c_val.kind = HermesValueKind_Symbol;
+  } else {
+    c_val.kind = HermesValueKind_BigInt;
+  }
+  c_val.data.pointer = const_cast<void*>(
+      static_cast<const void*>(RuntimeAccessor::getPointerValue(value)));
   return c_val;
 }
 
@@ -886,10 +879,6 @@ bool hermes__Runtime__TakeLastException(
   return true;
 }
 
-bool hermes__Runtime__HasLastException(const HermesRt* hrt) {
-  return hrt->last_exception != nullptr;
-}
-
 void* hermes__Runtime__Global(HermesRt* hrt) {
   HERMES_TRY
   jsi::Object global = hrt->runtime->global();
@@ -955,34 +944,13 @@ void* hermes__String__CreateFromAscii(
   HERMES_CATCH_PTR(hrt)
 }
 
-size_t hermes__String__ToUtf8(
-    HermesRt* hrt,
-    const void* str,
-    char* buf,
-    size_t buf_len) {
-  HERMES_TRY
-  Borrowed<jsi::String> s(str);
-  std::string utf8 = s.get().utf8(rt(hrt));
-  size_t needed = utf8.size();
-  if (buf && buf_len > 0) {
-    size_t to_copy = needed < buf_len ? needed : buf_len;
-    memcpy(buf, utf8.data(), to_copy);
-  }
-  return needed;
-  HERMES_CATCH_ZERO(hrt)
-}
-
 char* hermes__String__ToUtf8Alloc(
     HermesRt* hrt,
     const void* str,
     size_t* out_len) {
   HERMES_TRY
   Borrowed<jsi::String> s(str);
-  std::string utf8 = s.get().utf8(rt(hrt));
-  *out_len = utf8.size();
-  char* out = dup_bytes(utf8.data(), utf8.size());
-  if (!out) throw std::bad_alloc();
-  return out;
+  return alloc_string(s.get().utf8(rt(hrt)), out_len);
   HERMES_CATCH_PTR(hrt)
 }
 
@@ -1038,34 +1006,13 @@ void* hermes__PropNameID__ForSymbol(HermesRt* hrt, const void* sym) {
   HERMES_CATCH_PTR(hrt)
 }
 
-size_t hermes__PropNameID__ToUtf8(
-    HermesRt* hrt,
-    const void* pni,
-    char* buf,
-    size_t buf_len) {
-  HERMES_TRY
-  Borrowed<jsi::PropNameID> p(pni);
-  std::string utf8 = p.get().utf8(rt(hrt));
-  size_t needed = utf8.size();
-  if (buf && buf_len > 0) {
-    size_t to_copy = needed < buf_len ? needed : buf_len;
-    memcpy(buf, utf8.data(), to_copy);
-  }
-  return needed;
-  HERMES_CATCH_ZERO(hrt)
-}
-
 char* hermes__PropNameID__ToUtf8Alloc(
     HermesRt* hrt,
     const void* pni,
     size_t* out_len) {
   HERMES_TRY
   Borrowed<jsi::PropNameID> p(pni);
-  std::string utf8 = p.get().utf8(rt(hrt));
-  *out_len = utf8.size();
-  char* out = dup_bytes(utf8.data(), utf8.size());
-  if (!out) throw std::bad_alloc();
-  return out;
+  return alloc_string(p.get().utf8(rt(hrt)), out_len);
   HERMES_CATCH_PTR(hrt)
 }
 
@@ -1880,42 +1827,12 @@ void hermes__PreparedJavaScript__Delete(HermesPreparedJs* prepared) {
 }
 
 // ---------------------------------------------------------------------------
-// Scope
-// ---------------------------------------------------------------------------
-
-void* hermes__Scope__New(HermesRt* hrt) {
-  HERMES_TRY
-  return new jsi::Scope(*hrt->runtime);
-  HERMES_CATCH_PTR(hrt)
-}
-
-void hermes__Scope__Delete(void* scope) {
-  delete static_cast<jsi::Scope*>(scope);
-}
-
-// ---------------------------------------------------------------------------
 // Runtime info
 // ---------------------------------------------------------------------------
 
-size_t hermes__Runtime__Description(HermesRt* hrt, char* buf, size_t buf_len) {
-  HERMES_TRY
-  std::string desc = hrt->runtime->description();
-  size_t needed = desc.size();
-  if (buf && buf_len > 0) {
-    size_t to_copy = needed < buf_len ? needed : buf_len;
-    memcpy(buf, desc.data(), to_copy);
-  }
-  return needed;
-  HERMES_CATCH_ZERO(hrt)
-}
-
 char* hermes__Runtime__DescriptionAlloc(HermesRt* hrt, size_t* out_len) {
   HERMES_TRY
-  std::string desc = hrt->runtime->description();
-  *out_len = desc.size();
-  char* out = dup_bytes(desc.data(), desc.size());
-  if (!out) throw std::bad_alloc();
-  return out;
+  return alloc_string(hrt->runtime->description(), out_len);
   HERMES_CATCH_PTR(hrt)
 }
 
@@ -1999,10 +1916,6 @@ void hermes__Runtime__UnwatchTimeLimit(HermesRt* hrt) {
 #endif
 }
 
-void hermes__Runtime__AsyncTriggerTimeout(HermesRt* hrt) {
-  hrt->runtime->asyncTriggerTimeout();
-}
-
 HermesInterruptHandle* hermes__Runtime__CreateInterruptHandle(HermesRt* hrt) {
   return new HermesInterruptHandle{hrt->interrupt};
 }
@@ -2026,8 +1939,14 @@ void hermes__DisableSamplingProfiler(void) {
   getRootAPI()->disableSamplingProfiler();
 }
 
-void hermes__DumpSampledTraceToFile(const char* filename) {
-  getRootAPI()->dumpSampledTraceToFile(std::string(filename));
+bool hermes__DumpSampledTraceToFile(const char* filename) {
+  // Hermes throws std::system_error if the file cannot be opened.
+  try {
+    getRootAPI()->dumpSampledTraceToFile(std::string(filename));
+    return true;
+  } catch (...) {
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------

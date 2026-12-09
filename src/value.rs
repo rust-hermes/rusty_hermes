@@ -1,8 +1,16 @@
+use std::ffi::c_void;
+
 use libhermes_sys::*;
 
 use crate::error::{Error, Result, check_error};
 use crate::{
     Array, ArrayBuffer, BigInt, Function, JsString, Object, Runtime, Symbol, TypedArray, Uint8Array,
+};
+
+/// The raw `undefined` value.
+pub(crate) const UNDEFINED: HermesValue = HermesValue {
+    kind: HermesValueKind_Undefined,
+    data: HermesValueData { number: 0.0 },
 };
 
 /// Kind tag for a [`Value`].
@@ -80,11 +88,7 @@ impl<'rt> Value<'rt> {
 
     /// Create an `undefined` value.
     pub fn undefined(rt: &'rt Runtime) -> Self {
-        Self::primitive(
-            rt,
-            HermesValueKind_Undefined,
-            HermesValueData { number: 0.0 },
-        )
+        Value { raw: UNDEFINED, rt }
     }
 
     /// Create a `null` value.
@@ -110,20 +114,6 @@ impl<'rt> Value<'rt> {
     /// `raw` must be an owned value produced by `rt`.
     pub unsafe fn from_raw(rt: &'rt Runtime, raw: HermesValue) -> Self {
         Value { raw, rt }
-    }
-
-    /// Clone a borrowed raw `HermesValue` and wrap it as an owned `Value`.
-    ///
-    /// # Safety
-    /// `raw` must belong to `rt` and be valid for the duration of the call.
-    pub unsafe fn from_raw_clone(rt: &'rt Runtime, raw: &HermesValue) -> Result<Self> {
-        if is_pointer_kind(raw.kind) {
-            let cloned = unsafe { hermes__Value__Clone(rt.raw, raw) };
-            check_error(rt.raw)?;
-            Ok(Value { raw: cloned, rt })
-        } else {
-            Ok(Value { raw: *raw, rt })
-        }
     }
 
     /// The runtime this value belongs to.
@@ -188,7 +178,7 @@ impl<'rt> Value<'rt> {
 
     // -- consuming conversions to typed wrappers --------------------------------
 
-    fn take_pointer(self) -> (*mut std::ffi::c_void, &'rt Runtime) {
+    fn take_pointer(self) -> (*mut c_void, &'rt Runtime) {
         let this = std::mem::ManuallyDrop::new(self);
         (unsafe { this.raw.data.pointer }, this.rt)
     }
@@ -200,122 +190,92 @@ impl<'rt> Value<'rt> {
         }
     }
 
+    /// Consume `self` as a handle of the pointer kind `kind`.
+    fn into_handle<T>(
+        self,
+        kind: i32,
+        expected: &'static str,
+        make: fn(*mut c_void, &'rt Runtime) -> T,
+    ) -> Result<T> {
+        if self.raw.kind != kind {
+            return Err(self.type_error(expected));
+        }
+        let (pv, rt) = self.take_pointer();
+        Ok(make(pv, rt))
+    }
+
+    /// Consume `self` as an object handle for which the engine predicate `is`
+    /// holds.
+    fn into_object_handle<T>(
+        self,
+        expected: &'static str,
+        is: unsafe extern "C" fn(*mut HermesRt, *const c_void) -> bool,
+        make: fn(*mut c_void, &'rt Runtime) -> T,
+    ) -> Result<T> {
+        if !self.is_object() || !unsafe { is(self.rt.raw, self.raw.data.pointer) } {
+            return Err(self.type_error(expected));
+        }
+        let (pv, rt) = self.take_pointer();
+        Ok(make(pv, rt))
+    }
+
     /// Convert to [`JsString`], consuming `self`. Returns `Err` if the value is
     /// not a string.
     pub fn into_string(self) -> Result<JsString<'rt>> {
-        if !self.is_string() {
-            return Err(self.type_error("string"));
-        }
-        let (pv, rt) = self.take_pointer();
-        Ok(JsString { pv, rt })
+        self.into_handle(HermesValueKind_String, "string", |pv, rt| JsString {
+            pv,
+            rt,
+        })
     }
 
     /// Convert to [`Object`], consuming `self`.
     pub fn into_object(self) -> Result<Object<'rt>> {
-        if !self.is_object() {
-            return Err(self.type_error("object"));
-        }
-        let (pv, rt) = self.take_pointer();
-        Ok(Object { pv, rt })
+        self.into_handle(HermesValueKind_Object, "object", |pv, rt| Object { pv, rt })
     }
 
     /// Convert to [`Function`], consuming `self`.
     /// Checks that the value is an object **and** is callable.
     pub fn into_function(self) -> Result<Function<'rt>> {
-        if !self.is_object() {
-            return Err(self.type_error("function"));
-        }
-        let ptr = unsafe { self.raw.data.pointer };
-        if !unsafe { hermes__Object__IsFunction(self.rt.raw, ptr) } {
-            return Err(Error::TypeError {
-                expected: "function",
-                got: "object",
-            });
-        }
-        let (pv, rt) = self.take_pointer();
-        Ok(Function { pv, rt })
+        self.into_object_handle("function", hermes__Object__IsFunction, |pv, rt| Function {
+            pv,
+            rt,
+        })
     }
 
     /// Convert to [`Array`], consuming `self`.
     pub fn into_array(self) -> Result<Array<'rt>> {
-        if !self.is_object() {
-            return Err(self.type_error("array"));
-        }
-        let ptr = unsafe { self.raw.data.pointer };
-        if !unsafe { hermes__Object__IsArray(self.rt.raw, ptr) } {
-            return Err(Error::TypeError {
-                expected: "array",
-                got: "object",
-            });
-        }
-        let (pv, rt) = self.take_pointer();
-        Ok(Array { pv, rt })
+        self.into_object_handle("array", hermes__Object__IsArray, |pv, rt| Array { pv, rt })
     }
 
     /// Convert to [`Symbol`], consuming `self`.
     pub fn into_symbol(self) -> Result<Symbol<'rt>> {
-        if !self.is_symbol() {
-            return Err(self.type_error("symbol"));
-        }
-        let (pv, rt) = self.take_pointer();
-        Ok(Symbol { pv, rt })
+        self.into_handle(HermesValueKind_Symbol, "symbol", |pv, rt| Symbol { pv, rt })
     }
 
     /// Convert to [`BigInt`], consuming `self`.
     pub fn into_bigint(self) -> Result<BigInt<'rt>> {
-        if !self.is_bigint() {
-            return Err(self.type_error("bigint"));
-        }
-        let (pv, rt) = self.take_pointer();
-        Ok(BigInt { pv, rt })
+        self.into_handle(HermesValueKind_BigInt, "bigint", |pv, rt| BigInt { pv, rt })
     }
 
     /// Convert to [`ArrayBuffer`], consuming `self`.
     pub fn into_array_buffer(self) -> Result<ArrayBuffer<'rt>> {
-        if !self.is_object() {
-            return Err(self.type_error("arraybuffer"));
-        }
-        let ptr = unsafe { self.raw.data.pointer };
-        if !unsafe { hermes__Object__IsArrayBuffer(self.rt.raw, ptr) } {
-            return Err(Error::TypeError {
-                expected: "arraybuffer",
-                got: "object",
-            });
-        }
-        let (pv, rt) = self.take_pointer();
-        Ok(ArrayBuffer { pv, rt })
+        self.into_object_handle("arraybuffer", hermes__Object__IsArrayBuffer, |pv, rt| {
+            ArrayBuffer { pv, rt }
+        })
     }
 
     /// Convert to [`TypedArray`], consuming `self`.
     pub fn into_typed_array(self) -> Result<TypedArray<'rt>> {
-        if !self.is_object() {
-            return Err(self.type_error("typedarray"));
-        }
-        let ptr = unsafe { self.raw.data.pointer };
-        if !unsafe { hermes__Object__IsTypedArray(self.rt.raw, ptr) } {
-            return Err(Error::TypeError {
-                expected: "typedarray",
-                got: "object",
-            });
-        }
-        let (pv, rt) = self.take_pointer();
-        Ok(TypedArray { pv, rt })
+        self.into_object_handle("typedarray", hermes__Object__IsTypedArray, |pv, rt| {
+            TypedArray { pv, rt }
+        })
     }
 
     /// Convert to [`Uint8Array`], consuming `self`.
     pub fn into_uint8_array(self) -> Result<Uint8Array<'rt>> {
-        if !self.is_object() {
-            return Err(self.type_error("uint8array"));
-        }
-        let ptr = unsafe { self.raw.data.pointer };
-        if !unsafe { hermes__Object__IsUint8Array(self.rt.raw, ptr) } {
-            return Err(Error::TypeError {
-                expected: "uint8array",
-                got: "object",
-            });
-        }
-        let (pv, rt) = self.take_pointer();
-        Ok(Uint8Array { pv, rt })
+        self.into_object_handle("uint8array", hermes__Object__IsUint8Array, |pv, rt| {
+            Uint8Array(TypedArray { pv, rt })
+        })
     }
 
     // -- conversion to string --------------------------------------------------
@@ -411,11 +371,7 @@ impl std::fmt::Debug for Value<'_> {
 }
 
 /// Clone a pointer handle of the given kind, panicking on out-of-memory.
-pub(crate) fn clone_pv(
-    rt: &Runtime,
-    kind: i32,
-    pv: *mut std::ffi::c_void,
-) -> *mut std::ffi::c_void {
+pub(crate) fn clone_pv(rt: &Runtime, kind: i32, pv: *mut c_void) -> *mut c_void {
     let raw = HermesValue {
         kind,
         data: HermesValueData { pointer: pv },
@@ -426,3 +382,62 @@ pub(crate) fn clone_pv(
     }
     unsafe { cloned.data.pointer }
 }
+
+/// Borrow the raw values of `args`, checking that each belongs to `rt`.
+pub(crate) fn raw_args(rt: &Runtime, args: &[Value<'_>]) -> Result<Vec<HermesValue>> {
+    args.iter()
+        .map(|a| crate::same_runtime(rt, a.rt).map(|_| a.raw))
+        .collect()
+}
+
+/// Implement the surface shared by every pointer handle type: `runtime()`,
+/// `duplicate()`, `Drop`, and the conversions to and from [`Value`].
+///
+/// `$what` is the noun used in the generated docs, `$kind` the raw value kind
+/// the handle is wrapped as, `$release` the FFI release function and `$into`
+/// the [`Value`] method that performs the checked conversion.
+macro_rules! impl_handle {
+    ($ty:ident, $what:literal, $kind:expr, $release:path, $into:ident) => {
+        impl<'rt> $ty<'rt> {
+            #[doc = concat!("The runtime this ", $what, " belongs to.")]
+            pub fn runtime(&self) -> &'rt $crate::Runtime {
+                self.rt
+            }
+
+            #[doc = concat!("Create a second handle to the same ", $what, ".")]
+            pub fn duplicate(&self) -> $ty<'rt> {
+                $ty {
+                    pv: $crate::value::clone_pv(self.rt, $kind, self.pv),
+                    rt: self.rt,
+                }
+            }
+        }
+
+        impl Drop for $ty<'_> {
+            fn drop(&mut self) {
+                unsafe { $release(self.pv) }
+            }
+        }
+
+        impl<'rt> From<$ty<'rt>> for $crate::Value<'rt> {
+            fn from(handle: $ty<'rt>) -> $crate::Value<'rt> {
+                let handle = ::std::mem::ManuallyDrop::new(handle);
+                $crate::Value {
+                    raw: ::libhermes_sys::HermesValue {
+                        kind: $kind,
+                        data: ::libhermes_sys::HermesValueData { pointer: handle.pv },
+                    },
+                    rt: handle.rt,
+                }
+            }
+        }
+
+        impl<'rt> TryFrom<$crate::Value<'rt>> for $ty<'rt> {
+            type Error = $crate::Error;
+            fn try_from(value: $crate::Value<'rt>) -> $crate::Result<Self> {
+                value.$into()
+            }
+        }
+    };
+}
+pub(crate) use impl_handle;
