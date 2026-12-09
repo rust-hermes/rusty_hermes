@@ -79,6 +79,27 @@ assert_eq!(rt.eval("hit(); hit()").unwrap().as_number(), Some(2.0));
 Implement the `HostObject` trait and pass it to `Object::from_host_object` to
 back property reads, writes and enumeration with Rust code.
 
+## Persistent handles, constructors and rejections
+
+Handles borrow the runtime for their lifetime. To keep a value across borrows,
+for example a promise's `resolve` function that an event loop calls on a later
+turn, move it into a `Persistent` and borrow it back with the runtime:
+
+```rust
+use rusty_hermes::{Persistent, Runtime, Value};
+
+let rt = Runtime::new().unwrap();
+let kept = Persistent::new(rt.eval("(x) => x + 1").unwrap());
+let f = kept.get(&rt).unwrap().into_function().unwrap();
+assert_eq!(f.call(&[Value::from_number(&rt, 1.0)]).unwrap().as_number(), Some(2.0));
+```
+
+`Function::from_constructor` exposes a closure as a constructor: `new C()`,
+`instanceof`, `C.prototype` and `class D extends C` all work, and the closure
+sees the new object as `this`. `Runtime::set_promise_rejection_tracker`
+reports rejections that no handler catches; the engine's tracker waits for a
+handler with the global `setTimeout`, so define timers first.
+
 ## Derive macros
 
 Use `#[derive(IntoJs)]` and `#[derive(FromJs)]` for automatic Rust ↔ JS conversion:
@@ -144,6 +165,9 @@ starts with `Out of memory`, and the runtime remains usable afterwards.
 - **Host functions** — `#[hermes_op]` functions and capturing closures, with errors thrown as JS exceptions
 - **Host objects and native state** — JS objects backed by a Rust `HostObject`, and Rust values attached to any JS object
 - **Object manipulation** — get/set/has/delete properties, enumeration, instanceof, prototypes
+- **Persistent handles** — `Persistent` keeps a value across runtime borrows, for event loops and caches
+- **Constructors** — `Function::from_constructor` makes a closure usable with `new`, `instanceof` and `class ... extends`
+- **Promise rejection tracking** — `Runtime::set_promise_rejection_tracker` reports unhandled rejections
 - **Runtime control** — heap limits, GC and heap statistics, heap snapshots, time limits, cross-thread interrupts
 - **Lifetime safety** — all JS values carry a `'rt` lifetime tied to their `Runtime`
 - **Derive macros** — `#[derive(IntoJs, FromJs)]` for structs and enums, including generic ones

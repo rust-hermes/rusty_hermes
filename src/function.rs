@@ -6,7 +6,25 @@ use libhermes_sys::*;
 use crate::convert::{FromJs, IntoJs};
 use crate::error::{Error, Result, check_error};
 use crate::value::{UNDEFINED, Value, impl_handle, raw_args};
-use crate::{Runtime, handle_result, same_runtime};
+use crate::{JsString, Runtime, handle_result, same_runtime};
+
+/// Turns a host function into a constructor: an ordinary JavaScript
+/// function, so `new`, `instanceof`, `.prototype` and `class ... extends`
+/// all work, whose body runs the host function with the new object as
+/// `this`. Named through a computed key so `.name` is right.
+const CONSTRUCTOR_FACTORY: &str = r#"(function (name, length, init) {
+  const C = { [name]: function () {
+    if (new.target === undefined) {
+      throw new TypeError("Constructor " + name + " requires 'new'");
+    }
+    const result = init.apply(this, arguments);
+    return (typeof result === "object" && result !== null) || typeof result === "function"
+      ? result
+      : this;
+  } }[name];
+  Object.defineProperty(C, "length", { value: length, configurable: true });
+  return C;
+})"#;
 
 /// A JavaScript function handle.
 pub struct Function<'rt> {
@@ -97,6 +115,46 @@ impl<'rt> Function<'rt> {
                 Some(closure_finalizer),
             )
         }
+    }
+
+    /// Expose a Rust closure to JavaScript as a constructor.
+    ///
+    /// Host functions cannot be called with `new`, so this wraps one in an
+    /// ordinary JavaScript function. `new C(...)` creates the object from
+    /// `C.prototype`, or from the subclass's under `class D extends C`, then
+    /// runs the closure with that object as `this` and the arguments. The
+    /// closure initializes it and returns `undefined`, or returns another
+    /// object to construct that instead, as a JavaScript constructor would.
+    /// Calling the result without `new` throws a `TypeError`.
+    ///
+    /// ```rust,no_run
+    /// use rusty_hermes::{Function, Runtime, Value};
+    ///
+    /// let rt = Runtime::new().unwrap();
+    /// let point = Function::from_constructor(&rt, "Point", 2, |rt, this, args| {
+    ///     let this = this.duplicate().into_object()?;
+    ///     this.set("x", args[0].duplicate())?;
+    ///     this.set("y", args[1].duplicate())?;
+    ///     Ok(Value::undefined(rt))
+    /// }).unwrap();
+    /// rt.global().set("Point", point).unwrap();
+    /// assert_eq!(rt.eval("new Point(1, 2).y").unwrap().as_number(), Some(2.0));
+    /// ```
+    pub fn from_constructor<F>(rt: &'rt Runtime, name: &str, param_count: u32, f: F) -> Result<Self>
+    where
+        F: for<'a> Fn(&'a Runtime, &Value<'a>, &[Value<'a>]) -> Result<Value<'a>> + 'static,
+    {
+        let init = Function::from_closure(rt, name, param_count, f)?;
+        let factory = rt
+            .eval_with_url(CONSTRUCTOR_FACTORY, "<rusty_hermes constructor>")?
+            .into_function()?;
+        factory
+            .call(&[
+                JsString::new(rt, name).into(),
+                Value::from_number(rt, f64::from(param_count)),
+                init.into(),
+            ])?
+            .into_function()
     }
 
     /// Create a host function from a raw C callback.
