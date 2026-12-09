@@ -1,4 +1,4 @@
 [submodule "libhermes-sys/hermes"]
 	path = libhermes-sys/hermes
-	url = https://github.com/facebook/hermes.git
-	branch = static_h
+	url = https://github.com/rust-hermes/hermes.git
+	branch = wasi

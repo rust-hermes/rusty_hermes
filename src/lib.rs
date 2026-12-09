@@ -571,6 +571,11 @@ impl Runtime {
 
     /// Set an execution time limit. After `timeout_ms` milliseconds,
     /// the runtime will throw a timeout error.
+    ///
+    /// On WASI there are no threads for the engine's monitor, so the limit is
+    /// checked cooperatively while JavaScript runs, against the monotonic
+    /// clock. One limit is active per process there: the runtime that called
+    /// this method last owns it.
     pub fn watch_time_limit(&self, timeout_ms: u32) {
         unsafe { hermes__Runtime__WatchTimeLimit(self.raw, timeout_ms) }
         unsafe { error::discard_pending_error(self.raw) };

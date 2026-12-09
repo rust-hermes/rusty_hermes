@@ -253,6 +253,8 @@ fn boom() -> f64 {
     panic!("rust panic inside op")
 }
 
+// Without unwinding (wasm targets) a panic aborts the process instead.
+#[cfg(panic = "unwind")]
 #[test]
 fn hermes_op_panic_becomes_js_error() {
     let rt = Runtime::new().unwrap();

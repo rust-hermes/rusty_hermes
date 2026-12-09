@@ -1,7 +1,7 @@
 # rusty_hermes
 
 > [!WARNING]
-> This crate currently supports Linux and macOS.
+> This crate currently supports Linux, macOS and WebAssembly (`wasm32-wasip2`).
 
 Rust wrapper for the [Hermes](https://hermesengine.dev) JavaScript engine.
 
@@ -105,7 +105,9 @@ JavaScript exceptions surface as `Error::JsException { message, name, stack }`.
 The thrown value itself is available from `Runtime::take_last_exception`.
 Errors returned from ops, closures and host objects are thrown into JavaScript
 as exceptions of the matching class, so `try`/`catch` and promise rejection
-behave as expected. Panics inside host code are caught and thrown as errors.
+behave as expected. Panics inside host code are caught and thrown as errors,
+except on WebAssembly, where Rust does not unwind and a panic aborts the
+instance.
 
 ## Safety model
 
@@ -179,6 +181,29 @@ and is always built optimized, even in `cargo build` debug profiles. Set
 `HERMES_DEBUG=1` or enable the `hermes-debug` feature for a Debug engine with
 assertions. The `intl` feature enables ECMA-402 `Intl` on Apple platforms,
 which are the only ones Hermes ships a native Intl backend for.
+
+## WebAssembly
+
+The crate builds for `wasm32-wasip2` and runs under [wasmtime](https://wasmtime.dev)
+47 or later. The engine build needs [wasi-sdk](https://github.com/WebAssembly/wasi-sdk)
+34 or later, with `WASI_SDK_PATH` pointing at it:
+
+```
+rustup target add wasm32-wasip2
+WASI_SDK_PATH=/opt/wasi-sdk cargo test --target wasm32-wasip2
+```
+
+The engine is built twice: `hermesc` and `shermes` for the host, which compile
+Hermes's internal JavaScript, then the interpreter for WebAssembly. JavaScript
+exceptions cross the JSI layer as C++ exceptions, so the build uses the
+WebAssembly exception-handling proposal, which wasmtime enables by default.
+The repository's `.cargo/config.toml` runs tests through `wasmtime`.
+
+Differences from native: there is a single thread, so
+`Runtime::watch_time_limit` checks its deadline cooperatively while JavaScript
+runs and an `InterruptHandle` can only be triggered from that thread; there is
+no JIT and no `Intl`; and the heap lives in linear memory, so
+`RuntimeConfigBuilder::max_heap_size` is the cap that matters.
 
 ## Examples
 

@@ -1034,7 +1034,8 @@ fn collect_garbage_and_heap_info() {
     assert!(after < before, "before={before} after={after}");
 }
 
-#[cfg(feature = "memory-instrumentation")]
+// wasmtime does not preopen the temporary directory.
+#[cfg(all(feature = "memory-instrumentation", not(target_family = "wasm")))]
 #[test]
 fn heap_snapshot_to_file() {
     let rt = Runtime::new().unwrap();
