@@ -269,6 +269,8 @@ fn closure_receives_this() {
     );
 }
 
+// Without unwinding (wasm targets) a panic aborts the process instead.
+#[cfg(panic = "unwind")]
 #[test]
 fn closure_panic_becomes_js_error() {
     let rt = Runtime::new().unwrap();
@@ -400,6 +402,7 @@ fn primitives_can_be_stringified_and_compared() {
 
 // -- misc ----------------------------------------------------------------------------------------
 
+#[cfg(not(target_family = "wasm"))]
 #[test]
 fn interrupt_handle_stops_a_running_script_from_another_thread() {
     let rt = Runtime::new().unwrap();

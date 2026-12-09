@@ -9,6 +9,16 @@ use std::path::{Path, PathBuf};
 /// so the separate `hermescompiler` archive would only duplicate symbols.
 const LINK_ARCHIVES: &[&str] = &["hermesvm_a", "jsi", "boost_context"];
 
+/// wasi-libc keeps these POSIX facilities behind emulation macros, each
+/// backed by a `libwasi-emulated-<name>.a` in the sysroot.
+const WASI_EMULATED: &[&str] = &["mman", "signal", "process-clocks", "getpid"];
+
+/// C++ exceptions on WebAssembly use the exception-handling proposal. clang
+/// still defaults to the legacy encoding, which wasmtime rejects, so the
+/// standard (exnref) encoding is selected explicitly. The `-mllvm` option is
+/// only accepted together with `-fwasm-exceptions`, so these are C++ flags.
+const WASI_EH_FLAGS: &[&str] = &["-fwasm-exceptions", "-mllvm", "-wasm-use-legacy-eh=false"];
+
 fn main() {
     let hermes_src_dir = "hermes";
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
@@ -18,7 +28,12 @@ fn main() {
     println!("cargo:rerun-if-changed=src/binding.cc");
     println!("cargo:rerun-if-changed=src/binding.hpp");
     println!("cargo:rerun-if-env-changed=HERMES_DEBUG");
+    println!("cargo:rerun-if-env-changed=WASI_SDK_PATH");
     emit_submodule_rerun(&hermes_src);
+
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_vendor = env::var("CARGO_CFG_TARGET_VENDOR").unwrap_or_default();
+    let wasi = (target_os == "wasi").then(WasiSdk::detect);
 
     // Build Hermes via cmake, targeting hermesvm_a (static VM with compiler).
     // All libraries are built as static archives.
@@ -56,7 +71,7 @@ fn main() {
     // Android; the `intl` feature enables it where supported.
     let intl = env::var_os("CARGO_FEATURE_INTL").is_some();
     if intl {
-        if cfg!(target_vendor = "apple") {
+        if target_vendor == "apple" {
             config.define("HERMES_ENABLE_INTL", "ON");
         } else {
             println!(
@@ -66,6 +81,11 @@ fn main() {
         }
     }
 
+    if let Some(sdk) = &wasi {
+        let host_compilers = build_host_compilers(hermes_src_dir);
+        configure_wasi_engine(&mut config, sdk, &host_compilers);
+    }
+
     let hermes_build = config.build();
     let hermes_build_dir = format!("{}/build", hermes_build.display());
 
@@ -73,7 +93,8 @@ fn main() {
     println!("cargo:build_dir={}", hermes_build_dir);
 
     // Compile our C++ binding layer with the cc crate.
-    cc::Build::new()
+    let mut binding = cc::Build::new();
+    binding
         .cpp(true)
         .file("src/binding.cc")
         .include(hermes_src.join("API"))
@@ -83,8 +104,16 @@ fn main() {
         .include("src")
         .flag("-std=c++17")
         .flag("-fexceptions")
-        .flag("-frtti")
-        .compile("hermes_binding");
+        .flag("-frtti");
+    if let Some(sdk) = &wasi {
+        for define in sdk.emulation_defines() {
+            binding.flag(&define);
+        }
+        for flag in WASI_EH_FLAGS {
+            binding.flag(flag);
+        }
+    }
+    binding.compile("hermes_binding");
 
     // Link the archives we need. Static archives don't embed transitive
     // dependencies, so search directories are discovered by walking the build.
@@ -113,7 +142,30 @@ fn main() {
     }
 
     // Link system libraries.
-    if cfg!(target_vendor = "apple") {
+    if let Some(sdk) = &wasi {
+        let lib = sdk.sysroot_lib();
+        // The exceptions-enabled C++ runtime lives in its own subdirectory
+        // of the sysroot, which holds nothing else, so it is searched as is.
+        println!(
+            "cargo:rustc-link-search=native={}",
+            lib.join("eh").display()
+        );
+        for name in ["c++", "c++abi", "unwind"] {
+            println!("cargo:rustc-link-lib=static={name}");
+        }
+        // The emulation libraries sit next to the SDK's libc. Searching that
+        // directory would also resolve `-lc` to the SDK's libc ahead of the
+        // one rustc bundles, whose crt1 only links against its own, so copy
+        // just the four archives next to the binding, where cc already
+        // points the linker.
+        let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+        for name in WASI_EMULATED {
+            let file = format!("libwasi-emulated-{name}.a");
+            fs::copy(lib.join(&file), out_dir.join(&file))
+                .unwrap_or_else(|e| panic!("copying {file} from the wasi-sdk sysroot: {e}"));
+            println!("cargo:rustc-link-lib=static=wasi-emulated-{name}");
+        }
+    } else if target_vendor == "apple" {
         println!("cargo:rustc-link-lib=c++");
         // Hermes's Unicode support (PlatformUnicodeCF) uses CoreFoundation.
         println!("cargo:rustc-link-lib=framework=CoreFoundation");
@@ -128,6 +180,111 @@ fn main() {
         println!("cargo:rustc-link-lib=icui18n");
         println!("cargo:rustc-link-lib=icudata");
     }
+}
+
+/// The wasi-sdk installation used for `wasm32-wasip*` targets.
+struct WasiSdk {
+    /// Root of the SDK (`WASI_SDK_PATH`).
+    path: PathBuf,
+    /// The SDK's name for the target, such as `wasm32-wasip2`: the sysroot's
+    /// library subdirectory and the prefix of its compiler drivers.
+    triple: String,
+    /// `p1`, `p2` or `p3`: selects the SDK's CMake toolchain file.
+    target_env: String,
+}
+
+impl WasiSdk {
+    fn detect() -> WasiSdk {
+        let path = env::var_os("WASI_SDK_PATH")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                panic!(
+                    "building libhermes-sys for a WASI target needs wasi-sdk 34 or later; \
+                 set WASI_SDK_PATH to its installation directory"
+                )
+            });
+        let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+        WasiSdk {
+            triple: format!("wasm32-wasi{target_env}"),
+            path,
+            target_env,
+        }
+    }
+
+    fn toolchain_file(&self) -> PathBuf {
+        self.path
+            .join("share/cmake")
+            .join(format!("wasi-sdk-{}.cmake", self.target_env))
+    }
+
+    fn sysroot_lib(&self) -> PathBuf {
+        self.path.join("share/wasi-sysroot/lib").join(&self.triple)
+    }
+
+    fn emulation_defines(&self) -> Vec<String> {
+        WASI_EMULATED
+            .iter()
+            .map(|name| format!("-D_WASI_EMULATED_{}", name.to_uppercase().replace('-', "_")))
+            .collect()
+    }
+}
+
+/// A cross build needs `hermesc` and `shermes` for the build host, because
+/// the engine compiles its internal JavaScript with them. Build the two into
+/// a sibling directory and return the file that imports them into the target
+/// configuration.
+fn build_host_compilers(hermes_src_dir: &str) -> PathBuf {
+    let host = env::var("HOST").unwrap();
+    let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap()).join("host");
+    let mut config = Config::new(hermes_src_dir);
+    config
+        .out_dir(&out_dir)
+        .target(&host)
+        .host(&host)
+        .profile("Release")
+        .configure_arg("-G Ninja")
+        .define("HERMES_ENABLE_TEST_SUITE", "OFF")
+        .define("HERMES_ENABLE_NAPI", "OFF")
+        .define("HERMES_ENABLE_INTL", "OFF");
+    config.build_target("hermesc").build();
+    config.build_target("shermes").build();
+
+    let host_build_dir = out_dir.join("build");
+    // Expose the host compilers to dependent crates via
+    // DEP_HERMES_HOST_BUILD_DIR, for example to precompile JavaScript.
+    println!("cargo:host_build_dir={}", host_build_dir.display());
+    host_build_dir.join("ImportHostCompilers.cmake")
+}
+
+/// Configure the engine for a single-threaded `wasm32-wasip*` target built
+/// with wasi-sdk: interpreter only, no threads, wasm exception handling for
+/// the JSI layer.
+fn configure_wasi_engine(config: &mut Config, sdk: &WasiSdk, host_compilers: &Path) {
+    let cflags = sdk.emulation_defines().join(" ");
+    let cxxflags = format!("{cflags} {}", WASI_EH_FLAGS.join(" "));
+    config
+        .define("CMAKE_TOOLCHAIN_FILE", sdk.toolchain_file())
+        .define("IMPORT_HOST_COMPILERS", host_compilers)
+        // Compiles out the setjmp/longjmp that only shermes-compiled code
+        // and the JIT use; neither runs on this target.
+        .define("HERMES_SANDBOX_WASM", "ON")
+        .define("HERMESVM_ALLOW_JIT", "0")
+        // No threads: no Boost fibers, no concurrent GC, no llvh threading.
+        .define("HERMES_ALLOW_BOOST_CONTEXT", "0")
+        .define("HERMESVM_ALLOW_CONCURRENT_GC", "OFF")
+        .define("LLVM_ENABLE_THREADS", "OFF")
+        // Linear memory has no address-space reservation or inline asm, and
+        // the stack bounds are unknown to the engine.
+        .define("HERMESVM_ALLOW_CONTIGUOUS_HEAP", "OFF")
+        .define("HERMESVM_ALLOW_INLINE_ASM", "OFF")
+        .define("HERMESVM_INDIRECT_THREADING", "OFF")
+        .define("HERMES_CHECK_NATIVE_STACK", "OFF")
+        // The self-contained Unicode backend: no ICU or platform APIs.
+        .define("HERMES_UNICODE_LITE", "ON")
+        .define("HERMES_ENABLE_TEST_SUITE", "OFF")
+        .define("HERMES_ENABLE_NAPI", "OFF")
+        .define("CMAKE_C_FLAGS", &cflags)
+        .define("CMAKE_CXX_FLAGS", &cxxflags);
 }
 
 fn env_bool(name: &str) -> bool {

@@ -1,0 +1,10 @@
+# WebAssembly: `cargo test --target wasm32-wasip2` runs the suite inside
+# wasmtime. The engine build needs WASI_SDK_PATH (wasi-sdk 34 or later) and
+# the tests need wasmtime 47 or later, which enables wasm exception handling
+# by default.
+[target.wasm32-wasip2]
+# `--dir=.` lets tests that write files see the package directory.
+runner = ["wasmtime", "run", "-S", "cli", "-W", "max-wasm-stack=8388608", "--dir=."]
+# The engine recurses deeply; give the linear-memory stack 8 MiB instead of
+# the 1 MiB default.
+rustflags = ["-C", "link-arg=-zstack-size=8388608"]

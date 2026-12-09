@@ -721,7 +721,7 @@ unsafe extern "C" {
     pub fn hermes__InterruptHandle__Delete(handle: *mut HermesInterruptHandle);
 
     // Sampling profiler
-    pub fn hermes__EnableSamplingProfiler();
+    pub fn hermes__EnableSamplingProfiler() -> bool;
     pub fn hermes__DisableSamplingProfiler();
     /// Returns false if the trace could not be written.
     pub fn hermes__DumpSampledTraceToFile(filename: *const c_char) -> bool;

@@ -39,6 +39,28 @@ jobs:
       - name: sccache stats
         run: sccache --show-stats
 
+  test-wasm:
+    name: test (wasm32-wasip2)
+    runs-on: ubuntu-24.04
+    env:
+      WASI_SDK_VERSION: "34"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build
+      - name: Install wasi-sdk
+        run: |
+          curl -sSfL "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_SDK_VERSION}/wasi-sdk-${WASI_SDK_VERSION}.0-x86_64-linux.tar.gz" | tar -xz -C "$RUNNER_TEMP"
+          echo "WASI_SDK_PATH=$RUNNER_TEMP/wasi-sdk-${WASI_SDK_VERSION}.0-x86_64-linux" >> "$GITHUB_ENV"
+      - uses: bytecodealliance/actions/wasmtime/setup@v1
+      - run: rustup target add wasm32-wasip2
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - name: Run tests under wasmtime
+        run: cargo test -p rusty_hermes --target wasm32-wasip2 --verbose
+      - name: sccache stats
+        run: sccache --show-stats
+
   lint:
     runs-on: ubuntu-24.04
     steps:

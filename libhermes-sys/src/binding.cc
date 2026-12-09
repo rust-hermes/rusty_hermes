@@ -33,6 +33,77 @@
 
 namespace jsi = facebook::jsi;
 
+#ifdef __wasi__
+#include <time.h>
+
+// ---------------------------------------------------------------------------
+// Time limits on WASI
+// ---------------------------------------------------------------------------
+//
+// The target has no threads, so Hermes's TimeLimitMonitor cannot run. Instead
+// the engine polls the two hooks below (declared in hermes/VM/Runtime.h for
+// Emscripten and WASI builds) wherever it checks for an async break, and the
+// binding answers from a deadline on the monotonic clock. The hooks are
+// process-wide, but so is the single thread: the deadline belongs to the
+// runtime that last called WatchTimeLimit.
+
+namespace {
+
+struct WasiTimeLimit {
+  // Absolute deadline in monotonic nanoseconds; 0 when no limit is set.
+  uint64_t deadline_ns = 0;
+  // The HermesRt that set the deadline, so its destruction clears it.
+  const void* owner = nullptr;
+  // The engine polls on every loop back-edge; consult the clock rarely.
+  uint32_t polls = 0;
+};
+
+WasiTimeLimit wasi_time_limit;
+
+uint64_t wasi_monotonic_ns() {
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+  return static_cast<uint64_t>(ts.tv_sec) * 1000000000u +
+      static_cast<uint64_t>(ts.tv_nsec);
+}
+
+bool wasi_time_limit_expired() {
+  return wasi_time_limit.deadline_ns != 0 &&
+      wasi_monotonic_ns() >= wasi_time_limit.deadline_ns;
+}
+
+void wasi_time_limit_set(const void* owner, uint32_t timeout_ms) {
+  wasi_time_limit.owner = owner;
+  wasi_time_limit.deadline_ns =
+      wasi_monotonic_ns() + static_cast<uint64_t>(timeout_ms) * 1000000u;
+}
+
+void wasi_time_limit_clear(const void* owner) {
+  if (wasi_time_limit.owner == owner) {
+    wasi_time_limit.deadline_ns = 0;
+    wasi_time_limit.owner = nullptr;
+  }
+}
+
+} // namespace
+
+// Polled from Runtime::hasAsyncBreak on the interpreter's hot path.
+extern "C" bool test_wasm_host_timeout() {
+  if (wasi_time_limit.deadline_ns == 0) return false;
+  if ((++wasi_time_limit.polls & 1023u) != 0) return false;
+  return wasi_time_limit_expired();
+}
+
+// Called when the engine acts on an async break. A limit fires once, like
+// TimeLimitMonitor's, so the runtime stays usable afterwards.
+extern "C" bool test_and_clear_wasm_host_timeout() {
+  if (!wasi_time_limit_expired()) return false;
+  wasi_time_limit.deadline_ns = 0;
+  wasi_time_limit.owner = nullptr;
+  return true;
+}
+#endif // __wasi__
+
 // ---------------------------------------------------------------------------
 // Layout assumptions. The binding reinterprets jsi::Pointer subclasses as a
 // single PointerValue*; fail loudly at compile time if JSI ever changes that.
@@ -610,6 +681,9 @@ class CEventLoopControl final : public facebook::hermes::IEventLoopControl {
 };
 
 HermesRt::~HermesRt() {
+#ifdef __wasi__
+  wasi_time_limit_clear(this);
+#endif
   {
     std::lock_guard<std::mutex> lock(interrupt->mu);
     interrupt->runtime = nullptr;
@@ -1823,15 +1897,23 @@ bool hermes__HermesBytecodeSanityCheck(const uint8_t* data, size_t len) {
 }
 
 void hermes__Runtime__WatchTimeLimit(HermesRt* hrt, uint32_t timeout_ms) {
+#ifdef __wasi__
+  wasi_time_limit_set(hrt, timeout_ms);
+#else
   HERMES_TRY
   hrt->runtime->watchTimeLimit(timeout_ms);
   HERMES_CATCH_VOID(hrt)
+#endif
 }
 
 void hermes__Runtime__UnwatchTimeLimit(HermesRt* hrt) {
+#ifdef __wasi__
+  wasi_time_limit_clear(hrt);
+#else
   HERMES_TRY
   hrt->runtime->unwatchTimeLimit();
   HERMES_CATCH_VOID(hrt)
+#endif
 }
 
 HermesInterruptHandle* hermes__Runtime__CreateInterruptHandle(HermesRt* hrt) {
@@ -1849,12 +1931,23 @@ void hermes__InterruptHandle__Delete(HermesInterruptHandle* handle) {
   delete handle;
 }
 
-void hermes__EnableSamplingProfiler(void) {
-  getRootAPI()->enableSamplingProfiler();
+bool hermes__EnableSamplingProfiler(void) {
+  // Hermes throws std::logic_error when it was built without the profiler,
+  // as on WASI.
+  try {
+    getRootAPI()->enableSamplingProfiler();
+    return true;
+  } catch (...) {
+    return false;
+  }
 }
 
 void hermes__DisableSamplingProfiler(void) {
-  getRootAPI()->disableSamplingProfiler();
+  try {
+    getRootAPI()->disableSamplingProfiler();
+  } catch (...) {
+    // A build without the profiler has nothing to disable.
+  }
 }
 
 bool hermes__DumpSampledTraceToFile(const char* filename) {

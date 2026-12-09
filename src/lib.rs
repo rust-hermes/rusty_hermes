@@ -545,6 +545,11 @@ impl Runtime {
 
     /// Set an execution time limit. After `timeout_ms` milliseconds,
     /// the runtime will throw a timeout error.
+    ///
+    /// On WASI there are no threads for the engine's monitor, so the limit is
+    /// checked cooperatively while JavaScript runs, against the monotonic
+    /// clock. One limit is active per process there: the runtime that called
+    /// this method last owns it.
     pub fn watch_time_limit(&self, timeout_ms: u32) {
         unsafe { hermes__Runtime__WatchTimeLimit(self.raw, timeout_ms) }
         unsafe { error::discard_pending_error(self.raw) };
@@ -716,8 +721,16 @@ impl Runtime {
     }
 
     /// Enable the sampling profiler globally.
-    pub fn enable_sampling_profiler() {
-        unsafe { hermes__EnableSamplingProfiler() }
+    ///
+    /// Fails if the engine was built without the profiler, as on WebAssembly.
+    pub fn enable_sampling_profiler() -> Result<()> {
+        if unsafe { hermes__EnableSamplingProfiler() } {
+            Ok(())
+        } else {
+            Err(Error::RuntimeError(
+                "Hermes was built without the sampling profiler".into(),
+            ))
+        }
     }
 
     /// Disable the sampling profiler globally.
