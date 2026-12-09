@@ -813,6 +813,28 @@ void hermes__Runtime__Delete(HermesRt* hrt) {
   delete hrt;
 }
 
+// A weak reference to the runtime's `alive` flag, which expires with it.
+struct HermesRuntimeAlive {
+  std::weak_ptr<bool> alive;
+};
+
+HermesRuntimeAlive* hermes__Runtime__AliveHandle(HermesRt* hrt) {
+  return new HermesRuntimeAlive{hrt->alive};
+}
+
+HermesRuntimeAlive* hermes__RuntimeAlive__Clone(
+    const HermesRuntimeAlive* handle) {
+  return new HermesRuntimeAlive{handle->alive};
+}
+
+bool hermes__RuntimeAlive__IsAlive(const HermesRuntimeAlive* handle) {
+  return !handle->alive.expired();
+}
+
+void hermes__RuntimeAlive__Delete(HermesRuntimeAlive* handle) {
+  delete handle;
+}
+
 bool hermes__Runtime__HasPendingError(const HermesRt* hrt) {
   return hrt->hasPendingError();
 }

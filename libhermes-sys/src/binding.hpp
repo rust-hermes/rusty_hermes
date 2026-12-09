@@ -177,6 +177,15 @@ HermesRt* hermes__Runtime__New(void);
 HermesRt* hermes__Runtime__NewWithConfig(const struct HermesRuntimeConfig* cfg);
 void hermes__Runtime__Delete(HermesRt* rt);
 
+// Liveness of a runtime, for handles that outlive a borrow of it. A liveness
+// handle reports false once the runtime has been deleted, and stays valid
+// until it is deleted itself.
+typedef struct HermesRuntimeAlive HermesRuntimeAlive;
+HermesRuntimeAlive* hermes__Runtime__AliveHandle(HermesRt* rt);
+HermesRuntimeAlive* hermes__RuntimeAlive__Clone(const HermesRuntimeAlive* handle);
+bool hermes__RuntimeAlive__IsAlive(const HermesRuntimeAlive* handle);
+void hermes__RuntimeAlive__Delete(HermesRuntimeAlive* handle);
+
 // Exception state
 bool hermes__Runtime__HasPendingError(const HermesRt* rt);
 // Returns the pending thrown JS value (owned), or undefined if none.

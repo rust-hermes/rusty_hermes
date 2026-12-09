@@ -59,6 +59,12 @@ pub struct HermesPreparedJs {
     _private: [u8; 0],
 }
 
+/// Opaque runtime liveness handle (see `hermes__Runtime__AliveHandle`).
+#[repr(C)]
+pub struct HermesRuntimeAlive {
+    _private: [u8; 0],
+}
+
 /// Opaque handle to a `jsi::MutableBuffer` shared with an ArrayBuffer.
 #[repr(C)]
 pub struct HermesMutableBuffer {
@@ -241,6 +247,15 @@ unsafe extern "C" {
     /// Returns null if the runtime could not be created.
     pub fn hermes__Runtime__NewWithConfig(cfg: *const HermesRuntimeConfig) -> *mut HermesRt;
     pub fn hermes__Runtime__Delete(rt: *mut HermesRt);
+
+    /// A handle that reports whether `rt` still exists; it stays valid after
+    /// `rt` is deleted and must be freed with `hermes__RuntimeAlive__Delete`.
+    pub fn hermes__Runtime__AliveHandle(rt: *mut HermesRt) -> *mut HermesRuntimeAlive;
+    pub fn hermes__RuntimeAlive__Clone(
+        handle: *const HermesRuntimeAlive,
+    ) -> *mut HermesRuntimeAlive;
+    pub fn hermes__RuntimeAlive__IsAlive(handle: *const HermesRuntimeAlive) -> bool;
+    pub fn hermes__RuntimeAlive__Delete(handle: *mut HermesRuntimeAlive);
 
     pub fn hermes__Runtime__HasPendingError(rt: *const HermesRt) -> bool;
     /// Returns the pending thrown JS value (owned), or undefined.
