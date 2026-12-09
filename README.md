@@ -202,7 +202,8 @@ The repository's `.cargo/config.toml` runs tests through `wasmtime`.
 Differences from native: there is a single thread, so
 `Runtime::watch_time_limit` checks its deadline cooperatively while JavaScript
 runs and an `InterruptHandle` can only be triggered from that thread; there is
-no JIT and no `Intl`; and the heap lives in linear memory, so
+no JIT, no `Intl` and no sampling profiler; and the heap lives in linear
+memory, so
 `RuntimeConfigBuilder::max_heap_size` is the cap that matters.
 
 ## Examples

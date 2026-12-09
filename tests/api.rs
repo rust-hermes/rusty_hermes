@@ -1195,10 +1195,13 @@ fn bytecode_helpers_ignore_non_bytecode() {
     }
 }
 
+// The profiler needs signals and a sampling thread, and the test writes
+// to the temporary directory, which wasmtime does not preopen.
+#[cfg(not(target_family = "wasm"))]
 #[test]
 fn sampling_profiler_dumps_a_trace() {
     let rt = Runtime::new().unwrap();
-    Runtime::enable_sampling_profiler();
+    Runtime::enable_sampling_profiler().unwrap();
     rt.register_for_profiling();
     rt.eval("let s = 0; for (let i = 0; i < 100000; i++) { s += i; } s")
         .unwrap();
@@ -1208,6 +1211,13 @@ fn sampling_profiler_dumps_a_trace() {
     Runtime::disable_sampling_profiler();
     assert!(std::fs::metadata(&path).unwrap().len() > 0);
     std::fs::remove_file(&path).unwrap();
+}
+
+#[cfg(target_family = "wasm")]
+#[test]
+fn sampling_profiler_is_unavailable_on_wasm() {
+    assert!(Runtime::enable_sampling_profiler().is_err());
+    Runtime::disable_sampling_profiler();
 }
 
 #[test]

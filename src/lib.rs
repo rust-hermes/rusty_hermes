@@ -721,8 +721,16 @@ impl Runtime {
     }
 
     /// Enable the sampling profiler globally.
-    pub fn enable_sampling_profiler() {
-        unsafe { hermes__EnableSamplingProfiler() }
+    ///
+    /// Fails if the engine was built without the profiler, as on WebAssembly.
+    pub fn enable_sampling_profiler() -> Result<()> {
+        if unsafe { hermes__EnableSamplingProfiler() } {
+            Ok(())
+        } else {
+            Err(Error::RuntimeError(
+                "Hermes was built without the sampling profiler".into(),
+            ))
+        }
     }
 
     /// Disable the sampling profiler globally.

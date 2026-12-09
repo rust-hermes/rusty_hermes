@@ -1931,12 +1931,23 @@ void hermes__InterruptHandle__Delete(HermesInterruptHandle* handle) {
   delete handle;
 }
 
-void hermes__EnableSamplingProfiler(void) {
-  getRootAPI()->enableSamplingProfiler();
+bool hermes__EnableSamplingProfiler(void) {
+  // Hermes throws std::logic_error when it was built without the profiler,
+  // as on WASI.
+  try {
+    getRootAPI()->enableSamplingProfiler();
+    return true;
+  } catch (...) {
+    return false;
+  }
 }
 
 void hermes__DisableSamplingProfiler(void) {
-  getRootAPI()->disableSamplingProfiler();
+  try {
+    getRootAPI()->disableSamplingProfiler();
+  } catch (...) {
+    // A build without the profiler has nothing to disable.
+  }
 }
 
 bool hermes__DumpSampledTraceToFile(const char* filename) {

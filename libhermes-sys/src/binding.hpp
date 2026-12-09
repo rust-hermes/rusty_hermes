@@ -593,7 +593,8 @@ bool hermes__InterruptHandle__TriggerTimeout(HermesInterruptHandle* handle);
 void hermes__InterruptHandle__Delete(HermesInterruptHandle* handle);
 
 // Sampling profiler
-void hermes__EnableSamplingProfiler(void);
+// Returns false if the engine was built without the profiler.
+bool hermes__EnableSamplingProfiler(void);
 void hermes__DisableSamplingProfiler(void);
 // Returns false if the trace could not be written.
 bool hermes__DumpSampledTraceToFile(const char* filename);
