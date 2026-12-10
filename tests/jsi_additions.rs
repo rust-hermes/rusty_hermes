@@ -96,6 +96,42 @@ fn detach_runtime() -> Runtime {
     Runtime::with_config(config).unwrap()
 }
 
+/// `ArrayBuffer.prototype.transfer` moves the bytes to a new buffer and
+/// detaches the one it was called on, whether the engine or native code
+/// allocated it.
+#[test]
+fn array_buffer_transfer_detaches_the_source() {
+    let rt = Runtime::new().unwrap();
+    let native = ArrayBuffer::new(&rt, 4).unwrap();
+    native.write(0, &[1, 2, 3, 4]).unwrap();
+    let memory = native.try_get_mutable_buffer().unwrap().unwrap();
+    rt.global().set("native", native).unwrap();
+    rt.eval(
+        "globalThis.moved = native.transfer(6);
+         globalThis.script = new Uint8Array([9, 8, 7]).buffer;
+         globalThis.shorter = script.transferToFixedLength(2);",
+    )
+    .unwrap();
+
+    let buffer = |name: &str| rt.global().get(name).unwrap().into_array_buffer().unwrap();
+    for source in ["native", "script"] {
+        let source = buffer(source);
+        assert!(source.is_detached().unwrap());
+        assert_eq!(source.size(), 0);
+        assert!(source.data().is_empty());
+        assert!(source.try_get_mutable_buffer().unwrap().is_none());
+    }
+    assert!(!buffer("moved").is_detached().unwrap());
+    assert_eq!(buffer("moved").to_vec(), [1, 2, 3, 4, 0, 0]);
+    assert_eq!(buffer("shorter").to_vec(), [9, 8]);
+    // The copy is the engine's own: native code keeps the memory it held,
+    // and the two no longer share anything.
+    assert!(buffer("moved").try_get_mutable_buffer().unwrap().is_none());
+    assert_eq!(memory.size(), 4);
+    rt.eval("new Uint8Array(moved)[0] = 5").unwrap();
+    assert_eq!(buffer("moved").to_vec()[0], 5);
+}
+
 #[test]
 fn array_buffer_is_detached() {
     let rt = detach_runtime();
