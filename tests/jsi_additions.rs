@@ -395,6 +395,134 @@ fn task_refuses_to_run_on_another_runtime() {
     assert!(tasks.pop().unwrap().run(&rt2).is_err());
 }
 
+// -- root API arguments -------------------------------------------------------
+
+/// A buffer with the 4-byte alignment Hermes requires of bytecode.
+#[repr(align(4))]
+struct AlignedBytecode([u8; 256]);
+
+/// A buffer whose file header passes the sanity check, which only reads the
+/// header: the magic number, this engine's bytecode version, one function
+/// and a file length that fits the buffer. A Debug engine also verifies the
+/// trailing hash, which this buffer does not carry.
+fn bytecode_with_valid_header() -> AlignedBytecode {
+    let mut buf = AlignedBytecode([0; 256]);
+    let len = buf.0.len() as u32;
+    buf.0[0..8].copy_from_slice(&0x1F19_03C1_03BC_1FC6_u64.to_ne_bytes());
+    buf.0[8..12].copy_from_slice(&Runtime::bytecode_version().to_ne_bytes());
+    // The 20-byte source hash sits between the version and the file length.
+    buf.0[32..36].copy_from_slice(&len.to_ne_bytes());
+    buf.0[40..44].copy_from_slice(&1_u32.to_ne_bytes());
+    buf
+}
+
+#[test]
+fn bytecode_sanity_check_detailed_accepts_a_valid_header() {
+    let buf = bytecode_with_valid_header();
+    assert!(Runtime::bytecode_sanity_check(&buf.0));
+    assert_eq!(Runtime::bytecode_sanity_check_detailed(&buf.0), Ok(()));
+}
+
+#[test]
+fn bytecode_sanity_check_detailed_explains_failures() {
+    let garbage = AlignedBytecode([0xAB; 256]);
+
+    let mut wrong_version = bytecode_with_valid_header();
+    let version = Runtime::bytecode_version().wrapping_add(1);
+    wrong_version.0[8..12].copy_from_slice(&version.to_ne_bytes());
+
+    // The header claims more bytes than the buffer holds.
+    let mut truncated = bytecode_with_valid_header();
+    truncated.0[32..36].copy_from_slice(&1024_u32.to_ne_bytes());
+
+    let valid = bytecode_with_valid_header();
+    let cases: [&[u8]; 6] = [
+        b"",
+        b"x",
+        &valid.0[..64],
+        &garbage.0,
+        &wrong_version.0,
+        &truncated.0,
+    ];
+    let mut messages = Vec::new();
+    for data in cases {
+        assert!(!Runtime::bytecode_sanity_check(data));
+        let msg = Runtime::bytecode_sanity_check_detailed(data).unwrap_err();
+        assert!(!msg.trim().is_empty());
+        messages.push(msg);
+    }
+    // Different causes are told apart: too short (the message names the
+    // size), bad magic, bad version and a file length past the end of the
+    // buffer.
+    let mut distinct = messages.clone();
+    distinct.sort();
+    distinct.dedup();
+    assert_eq!(distinct.len(), messages.len(), "{messages:?}");
+    assert!(messages[4].contains(&version.to_string()), "{messages:?}");
+}
+
+#[test]
+fn sampling_profiler_rejects_invalid_rates() {
+    // Hermes divides by the rate without checking it, so these never reach
+    // the engine, whether or not it has a profiler.
+    let rates = [
+        0.0,
+        -0.0,
+        -100.0,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::MIN_POSITIVE / 8.0,
+    ];
+    for hz in rates {
+        assert!(
+            Runtime::enable_sampling_profiler_with_rate(hz).is_err(),
+            "{hz}"
+        );
+    }
+}
+
+/// Profile a fixed amount of busy work at `hz` and return the trace size.
+#[cfg(not(target_family = "wasm"))]
+fn sampled_trace_len(rt: &Runtime, hz: f64) -> u64 {
+    Runtime::enable_sampling_profiler_with_rate(hz).unwrap();
+    rt.register_for_profiling();
+    rt.eval(
+        "var end = Date.now() + 300; var s = 0; \
+         while (Date.now() < end) { for (var i = 0; i < 1000; i++) { s += i; } } s",
+    )
+    .unwrap();
+    let path = std::env::temp_dir().join(format!(
+        "rusty_hermes_rate_trace_{}_{hz}.json",
+        std::process::id()
+    ));
+    Runtime::dump_sampled_trace_to_file(path.to_str().unwrap()).unwrap();
+    rt.unregister_for_profiling();
+    Runtime::disable_sampling_profiler();
+    let len = std::fs::metadata(&path).unwrap().len();
+    std::fs::remove_file(&path).unwrap();
+    len
+}
+
+// The profiler is process-wide, so one test covers every rate. It needs
+// signals and a sampling thread, and writes to the temporary directory,
+// which wasmtime does not preopen.
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn sampling_profiler_honors_the_rate() {
+    let slow = sampled_trace_len(&Runtime::new().unwrap(), 1.0);
+    let fast = sampled_trace_len(&Runtime::new().unwrap(), 1000.0);
+    assert!(slow > 0);
+    assert!(fast > slow, "1000 Hz trace ({fast}) vs 1 Hz trace ({slow})");
+}
+
+#[cfg(target_family = "wasm")]
+#[test]
+fn sampling_profiler_with_rate_is_unavailable_on_wasm() {
+    assert!(Runtime::enable_sampling_profiler_with_rate(100.0).is_err());
+    Runtime::disable_sampling_profiler();
+}
+
 // -- handle ergonomics --------------------------------------------------------
 
 #[test]

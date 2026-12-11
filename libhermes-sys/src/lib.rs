@@ -724,6 +724,15 @@ unsafe extern "C" {
     pub fn hermes__GetBytecodeVersion() -> u32;
     pub fn hermes__PrefetchHermesBytecode(data: *const u8, len: usize);
     pub fn hermes__HermesBytecodeSanityCheck(data: *const u8, len: usize) -> bool;
+    /// Like `hermes__HermesBytecodeSanityCheck`, but also reports why the
+    /// check failed. `*out_msg` is set to a NUL-terminated message (free with
+    /// `hermes__Free`) when the check fails, and to null when it passes or
+    /// when the message could not be allocated.
+    pub fn hermes__HermesBytecodeSanityCheckMsg(
+        data: *const u8,
+        len: usize,
+        out_msg: *mut *mut c_char,
+    ) -> bool;
 
     // Execution time limit
     pub fn hermes__Runtime__WatchTimeLimit(rt: *mut HermesRt, timeout_ms: u32);
@@ -737,6 +746,10 @@ unsafe extern "C" {
 
     // Sampling profiler
     pub fn hermes__EnableSamplingProfiler() -> bool;
+    /// Like `hermes__EnableSamplingProfiler`, but samples at a mean of
+    /// `mean_hz_freq` Hz instead of the default 100. The rate must be finite
+    /// and positive; Hermes does not validate it.
+    pub fn hermes__EnableSamplingProfilerHz(mean_hz_freq: f64) -> bool;
     pub fn hermes__DisableSamplingProfiler();
     /// Returns false if the trace could not be written.
     pub fn hermes__DumpSampledTraceToFile(filename: *const c_char) -> bool;

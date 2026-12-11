@@ -715,6 +715,32 @@ impl Runtime {
         unsafe { hermes__HermesBytecodeSanityCheck(data.as_ptr(), data.len()) }
     }
 
+    /// Perform a sanity check on Hermes bytecode, reporting why it failed.
+    ///
+    /// Like [`bytecode_sanity_check`](Self::bytecode_sanity_check), but the
+    /// error carries the engine's explanation, such as a wrong bytecode
+    /// version or a truncated buffer. Hermes only accepts a buffer aligned
+    /// to 4 bytes and reports any other as misaligned.
+    pub fn bytecode_sanity_check_detailed(data: &[u8]) -> std::result::Result<(), String> {
+        let mut msg: *mut std::os::raw::c_char = std::ptr::null_mut();
+        if unsafe { hermes__HermesBytecodeSanityCheckMsg(data.as_ptr(), data.len(), &mut msg) } {
+            return Ok(());
+        }
+        let mut text = String::new();
+        if !msg.is_null() {
+            // SAFETY: a non-null `msg` is a NUL-terminated string allocated
+            // by the binding, which this call owns and frees exactly once.
+            unsafe {
+                text = std::ffi::CStr::from_ptr(msg).to_string_lossy().into_owned();
+                hermes__Free(msg.cast());
+            }
+        }
+        if text.is_empty() {
+            text = "bytecode failed the sanity check".into();
+        }
+        Err(text)
+    }
+
     /// Prefetch Hermes bytecode into the page cache. Does nothing if `data`
     /// is not Hermes bytecode.
     pub fn prefetch_bytecode(data: &[u8]) {
@@ -728,7 +754,27 @@ impl Runtime {
     ///
     /// Fails if the engine was built without the profiler, as on WebAssembly.
     pub fn enable_sampling_profiler() -> Result<()> {
-        if unsafe { hermes__EnableSamplingProfiler() } {
+        Self::enable_sampling_profiler_with_rate(100.0)
+    }
+
+    /// Enable the sampling profiler globally, sampling at a mean of `hz`
+    /// samples per second.
+    ///
+    /// [`enable_sampling_profiler`](Self::enable_sampling_profiler) uses
+    /// 100 Hz. The call is ignored, and still succeeds, while the profiler
+    /// is already enabled: disable it first to change the rate. The
+    /// achievable rate is bounded by the platform's timer resolution.
+    ///
+    /// Fails if `hz` is not a finite positive number whose period `1 / hz`
+    /// is also finite, because Hermes does not validate the rate, or if the
+    /// engine was built without the profiler, as on WebAssembly.
+    pub fn enable_sampling_profiler_with_rate(hz: f64) -> Result<()> {
+        if !(hz.is_finite() && hz > 0.0 && (1.0 / hz).is_finite()) {
+            return Err(Error::RuntimeError(format!(
+                "sampling profiler rate must be finite and positive, got {hz}"
+            )));
+        }
+        if unsafe { hermes__EnableSamplingProfilerHz(hz) } {
             Ok(())
         } else {
             Err(Error::RuntimeError(

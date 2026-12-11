@@ -1918,6 +1918,22 @@ bool hermes__HermesBytecodeSanityCheck(const uint8_t* data, size_t len) {
   return getRootAPI()->hermesBytecodeSanityCheck(data, len);
 }
 
+bool hermes__HermesBytecodeSanityCheckMsg(
+    const uint8_t* data,
+    size_t len,
+    char** out_msg) {
+  *out_msg = nullptr;
+  try {
+    std::string msg;
+    if (getRootAPI()->hermesBytecodeSanityCheck(data, len, &msg)) return true;
+    // NULL if the allocation fails; the caller then has no message.
+    *out_msg = dup_bytes(msg.data(), msg.size());
+  } catch (...) {
+    // Building the message failed; report the failure without one.
+  }
+  return false;
+}
+
 void hermes__Runtime__WatchTimeLimit(HermesRt* hrt, uint32_t timeout_ms) {
 #ifdef __wasi__
   wasi_time_limit_set(hrt, timeout_ms);
@@ -1954,10 +1970,14 @@ void hermes__InterruptHandle__Delete(HermesInterruptHandle* handle) {
 }
 
 bool hermes__EnableSamplingProfiler(void) {
+  return hermes__EnableSamplingProfilerHz(100);
+}
+
+bool hermes__EnableSamplingProfilerHz(double mean_hz_freq) {
   // Hermes throws std::logic_error when it was built without the profiler,
   // as on WASI.
   try {
-    getRootAPI()->enableSamplingProfiler();
+    getRootAPI()->enableSamplingProfiler(mean_hz_freq);
     return true;
   } catch (...) {
     return false;
