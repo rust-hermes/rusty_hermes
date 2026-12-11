@@ -197,6 +197,14 @@ pub type HermesHostObjectGetPropertyNamesCallback = unsafe extern "C" fn(
 /// [`HermesHostFunctionFinalizer`].
 pub type HermesHostObjectFinalizer = unsafe extern "C" fn(user_data: *mut c_void);
 
+/// Receives one run of a string's characters from `hermes__String__GetData`
+/// or `hermes__PropNameID__GetData`. When `ascii` is true `data` points to
+/// `num` 7-bit characters (one byte each), otherwise to `num` UTF-16 code
+/// units. The pointer is only valid during the call, and the callback must not
+/// use the runtime or unwind.
+pub type HermesStringDataCallback =
+    unsafe extern "C" fn(ctx: *mut c_void, ascii: bool, data: *const c_void, num: usize);
+
 /// Called when NativeState is released.
 pub type HermesNativeStateFinalizer = unsafe extern "C" fn(data: *mut c_void);
 
@@ -394,6 +402,31 @@ unsafe extern "C" {
         out_len: *mut usize,
     ) -> *mut c_char;
 
+    /// Unpaired surrogates are kept as they are.
+    pub fn hermes__String__CreateFromUtf16(
+        rt: *mut HermesRt,
+        utf16: *const u16,
+        len: usize,
+    ) -> *mut c_void;
+
+    /// Returns an allocated buffer of UTF-16 code units (free with
+    /// `hermes__Free`) and writes its length in code units, or null on
+    /// failure.
+    pub fn hermes__String__ToUtf16Alloc(
+        rt: *mut HermesRt,
+        str: *const c_void,
+        out_len: *mut usize,
+    ) -> *mut u16;
+
+    /// Calls `cb` with the string's characters without copying them, possibly
+    /// in several runs. Returns false on failure.
+    pub fn hermes__String__GetData(
+        rt: *mut HermesRt,
+        str: *const c_void,
+        cb: HermesStringDataCallback,
+        ctx: *mut c_void,
+    ) -> bool;
+
     pub fn hermes__String__StrictEquals(
         rt: *mut HermesRt,
         a: *const c_void,
@@ -431,6 +464,26 @@ unsafe extern "C" {
         pni: *const c_void,
         out_len: *mut usize,
     ) -> *mut c_char;
+
+    /// UTF-16 twins of the String functions above.
+    pub fn hermes__PropNameID__ForUtf16(
+        rt: *mut HermesRt,
+        utf16: *const u16,
+        len: usize,
+    ) -> *mut c_void;
+
+    pub fn hermes__PropNameID__ToUtf16Alloc(
+        rt: *mut HermesRt,
+        pni: *const c_void,
+        out_len: *mut usize,
+    ) -> *mut u16;
+
+    pub fn hermes__PropNameID__GetData(
+        rt: *mut HermesRt,
+        pni: *const c_void,
+        cb: HermesStringDataCallback,
+        ctx: *mut c_void,
+    ) -> bool;
 
     pub fn hermes__PropNameID__Equals(
         rt: *mut HermesRt,

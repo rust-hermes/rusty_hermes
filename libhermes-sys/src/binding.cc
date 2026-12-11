@@ -240,6 +240,21 @@ static char* alloc_string(const std::string& s, size_t* out_len) {
   return out;
 }
 
+// Copy `s` into a buffer of UTF-16 code units the caller frees with
+// hermes__Free and write its length in code units. Throws std::bad_alloc if
+// the allocation fails. The buffer comes from malloc, so it is aligned for
+// uint16_t, and it is never NULL, also for an empty string.
+static uint16_t* alloc_u16string(const std::u16string& s, size_t* out_len) {
+  static_assert(
+      sizeof(char16_t) == sizeof(uint16_t), "char16_t must be 16 bits wide");
+  size_t bytes = s.size() * sizeof(char16_t);
+  uint16_t* out = static_cast<uint16_t*>(malloc(bytes ? bytes : 1));
+  if (!out) throw std::bad_alloc();
+  memcpy(out, s.data(), bytes);
+  *out_len = s.size();
+  return out;
+}
+
 static void set_native_error(HermesRt* hrt, const char* msg) {
   hrt->clearError();
   hrt->pending_error_message = dup_bytes(msg, strlen(msg));
@@ -1116,6 +1131,39 @@ char* hermes__String__ToUtf8Alloc(
   HERMES_CATCH_PTR(hrt)
 }
 
+void* hermes__String__CreateFromUtf16(
+    HermesRt* hrt,
+    const uint16_t* utf16,
+    size_t len) {
+  HERMES_TRY
+  jsi::String str = jsi::String::createFromUtf16(
+      rt(hrt), reinterpret_cast<const char16_t*>(utf16), len);
+  return steal_pointer(std::move(str));
+  HERMES_CATCH_PTR(hrt)
+}
+
+uint16_t* hermes__String__ToUtf16Alloc(
+    HermesRt* hrt,
+    const void* str,
+    size_t* out_len) {
+  HERMES_TRY
+  Borrowed<jsi::String> s(str);
+  return alloc_u16string(s.get().utf16(rt(hrt)), out_len);
+  HERMES_CATCH_PTR(hrt)
+}
+
+bool hermes__String__GetData(
+    HermesRt* hrt,
+    const void* str,
+    HermesStringDataCallback cb,
+    void* ctx) {
+  HERMES_TRY
+  Borrowed<jsi::String> s(str);
+  rt(hrt).getStringData(s.get(), ctx, cb);
+  return true;
+  HERMES_CATCH_BOOL(hrt)
+}
+
 bool hermes__String__StrictEquals(
     HermesRt* hrt,
     const void* a,
@@ -1184,6 +1232,39 @@ char* hermes__PropNameID__ToUtf8Alloc(
   Borrowed<jsi::PropNameID> p(pni);
   return alloc_string(p.get().utf8(rt(hrt)), out_len);
   HERMES_CATCH_PTR(hrt)
+}
+
+void* hermes__PropNameID__ForUtf16(
+    HermesRt* hrt,
+    const uint16_t* utf16,
+    size_t len) {
+  HERMES_TRY
+  jsi::PropNameID pni = jsi::PropNameID::forUtf16(
+      rt(hrt), reinterpret_cast<const char16_t*>(utf16), len);
+  return steal_pointer(std::move(pni));
+  HERMES_CATCH_PTR(hrt)
+}
+
+uint16_t* hermes__PropNameID__ToUtf16Alloc(
+    HermesRt* hrt,
+    const void* pni,
+    size_t* out_len) {
+  HERMES_TRY
+  Borrowed<jsi::PropNameID> p(pni);
+  return alloc_u16string(p.get().utf16(rt(hrt)), out_len);
+  HERMES_CATCH_PTR(hrt)
+}
+
+bool hermes__PropNameID__GetData(
+    HermesRt* hrt,
+    const void* pni,
+    HermesStringDataCallback cb,
+    void* ctx) {
+  HERMES_TRY
+  Borrowed<jsi::PropNameID> p(pni);
+  rt(hrt).getPropNameIdData(p.get(), ctx, cb);
+  return true;
+  HERMES_CATCH_BOOL(hrt)
 }
 
 bool hermes__PropNameID__Equals(

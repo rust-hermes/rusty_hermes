@@ -86,6 +86,17 @@ typedef void (*HermesHostObjectFinalizer)(void* user_data);
 // NativeState finalizer.
 typedef void (*HermesNativeStateFinalizer)(void* data);
 
+// Receives one run of a string's characters from hermes__String__GetData or
+// hermes__PropNameID__GetData. When `ascii` is true `data` points to `num`
+// 7-bit characters (one byte each), otherwise to `num` UTF-16 code units. The
+// pointer is only valid during the call, and the callback must not use the
+// runtime or let anything unwind out of it.
+typedef void (*HermesStringDataCallback)(
+    void* ctx,
+    bool ascii,
+    const void* data,
+    size_t num);
+
 // Opaque PreparedJavaScript handle.
 typedef struct HermesPreparedJs HermesPreparedJs;
 
@@ -325,6 +336,27 @@ char* hermes__String__ToUtf8Alloc(
     const void* str,
     size_t* out_len);
 
+// Unpaired surrogates are kept as they are.
+void* hermes__String__CreateFromUtf16(
+    HermesRt* rt,
+    const uint16_t* utf16,
+    size_t len);
+
+// Returns an allocated buffer of UTF-16 code units (free with hermes__Free)
+// and writes its length in code units, or NULL on failure.
+uint16_t* hermes__String__ToUtf16Alloc(
+    HermesRt* rt,
+    const void* str,
+    size_t* out_len);
+
+// Calls `cb` with the string's characters without copying them, possibly in
+// several runs. Returns false on failure.
+bool hermes__String__GetData(
+    HermesRt* rt,
+    const void* str,
+    HermesStringDataCallback cb,
+    void* ctx);
+
 bool hermes__String__StrictEquals(
     HermesRt* rt,
     const void* a,
@@ -351,6 +383,23 @@ char* hermes__PropNameID__ToUtf8Alloc(
     HermesRt* rt,
     const void* pni,
     size_t* out_len);
+
+// UTF-16 twins of the String functions above.
+void* hermes__PropNameID__ForUtf16(
+    HermesRt* rt,
+    const uint16_t* utf16,
+    size_t len);
+
+uint16_t* hermes__PropNameID__ToUtf16Alloc(
+    HermesRt* rt,
+    const void* pni,
+    size_t* out_len);
+
+bool hermes__PropNameID__GetData(
+    HermesRt* rt,
+    const void* pni,
+    HermesStringDataCallback cb,
+    void* ctx);
 
 bool hermes__PropNameID__Equals(
     HermesRt* rt,
