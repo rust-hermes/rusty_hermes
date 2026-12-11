@@ -195,6 +195,34 @@ HermesRuntimeAlive* hermes__RuntimeAlive__Clone(const HermesRuntimeAlive* handle
 bool hermes__RuntimeAlive__IsAlive(const HermesRuntimeAlive* handle);
 void hermes__RuntimeAlive__Delete(HermesRuntimeAlive* handle);
 
+// Runtime data: host-owned pointers kept by the runtime under a UUID
+// (jsi::Runtime::setRuntimeDataImpl). `hi` and `lo` are the upper and lower
+// 64 bits of the UUID. The nil UUID and ffffffff-ffff-ffff-ffff-0fffffffffff
+// are reserved by the engine's map and rejected.
+//
+// Releases the data when its entry is overwritten or the runtime is deleted.
+typedef void (*HermesRuntimeDataDeleter)(void* data);
+// Store `data` under the key, replacing any entry already there. The new
+// entry is in place before the old one's deleter runs, so that deleter may
+// read or set runtime data. Always takes ownership of `data`: on failure
+// (returns false with a pending error) `deleter` has already run. While the
+// runtime is being deleted nothing is stored and `deleter` runs at once.
+bool hermes__Runtime__SetData(
+    HermesRt* rt,
+    uint64_t hi,
+    uint64_t lo,
+    void* data,
+    HermesRuntimeDataDeleter deleter);
+// Returns the data pointer, or NULL if nothing is stored under the key.
+void* hermes__Runtime__GetData(HermesRt* rt, uint64_t hi, uint64_t lo);
+// Returns the data pointer only if it was stored with exactly
+// `expected_deleter`.
+void* hermes__Runtime__GetDataIf(
+    HermesRt* rt,
+    uint64_t hi,
+    uint64_t lo,
+    HermesRuntimeDataDeleter expected_deleter);
+
 // Exception state
 bool hermes__Runtime__HasPendingError(const HermesRt* rt);
 // Returns the pending thrown JS value (owned), or undefined if none.

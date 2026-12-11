@@ -184,6 +184,10 @@ struct HermesRt {
   std::shared_ptr<InterruptState> interrupt =
       std::make_shared<InterruptState>();
 
+  // Set while the destructor runs. The engine releases runtime data by
+  // walking its map, which must not be read or changed from a deleter.
+  bool deleting = false;
+
   // Event loop control installed on the runtime, if any. Replaced controls
   // are retired rather than freed: the runtime may call into a control from
   // any thread, so they are only freed once the runtime is gone.
@@ -721,7 +725,9 @@ HermesRt::~HermesRt() {
   clearError();
   delete last_exception;
   last_exception = nullptr;
-  // Destroy the runtime before the event loop control it points to.
+  // Destroy the runtime before the event loop control it points to. This is
+  // also when the runtime data deleters run.
+  deleting = true;
   runtime.reset();
   event_loop.reset();
   retired_event_loops.clear();
@@ -862,6 +868,111 @@ bool hermes__RuntimeAlive__IsAlive(const HermesRuntimeAlive* handle) {
 
 void hermes__RuntimeAlive__Delete(HermesRuntimeAlive* handle) {
   delete handle;
+}
+
+// Runtime data. The engine's map holds one CRuntimeData per key for the life
+// of the runtime; overwriting a key swaps the slot's contents instead of
+// going through setRuntimeDataImpl again. Hermes runs the old deleter while
+// the old entry is still in its map, so a deleter that set the same key again
+// would release the old data twice.
+struct CRuntimeData {
+  void* data;
+  HermesRuntimeDataDeleter deleter;
+
+  void release() {
+    void* d = data;
+    HermesRuntimeDataDeleter del = deleter;
+    data = nullptr;
+    deleter = nullptr;
+    if (del && d) del(d);
+  }
+};
+
+// Hermes keeps runtime data in a DenseMap that reserves these two UUIDs as
+// its empty and tombstone keys (UUIDInfo in hermes.cpp).
+static bool runtime_data_key_is_reserved(uint64_t hi, uint64_t lo) {
+  return (hi == 0 && lo == 0) ||
+      (hi == UINT64_MAX && lo == 0xFFFF0FFFFFFFFFFFull);
+}
+
+static jsi::UUID runtime_data_uuid(uint64_t hi, uint64_t lo) {
+  return jsi::UUID(
+      static_cast<uint32_t>(hi >> 32),
+      static_cast<uint16_t>(hi >> 16),
+      static_cast<uint16_t>(hi),
+      static_cast<uint16_t>(lo >> 48),
+      lo & 0xFFFFFFFFFFFFull);
+}
+
+// The slot stored under the key, or null. Every entry in the map was put
+// there by hermes__Runtime__SetData: nothing else can reach the jsi::Runtime.
+static CRuntimeData* runtime_data_slot(HermesRt* hrt, uint64_t hi, uint64_t lo) {
+  if (hrt->deleting || runtime_data_key_is_reserved(hi, lo)) return nullptr;
+  return static_cast<CRuntimeData*>(const_cast<void*>(
+      rt(hrt).getRuntimeDataImpl(runtime_data_uuid(hi, lo))));
+}
+
+bool hermes__Runtime__SetData(
+    HermesRt* hrt,
+    uint64_t hi,
+    uint64_t lo,
+    void* data,
+    HermesRuntimeDataDeleter deleter) {
+  CRuntimeData incoming{data, deleter};
+  if (hrt->deleting) {
+    // The engine is walking its map to release the entries.
+    incoming.release();
+    return true;
+  }
+  if (runtime_data_key_is_reserved(hi, lo)) {
+    incoming.release();
+    set_native_error(hrt, "reserved runtime data key");
+    return false;
+  }
+  try {
+    if (CRuntimeData* slot = runtime_data_slot(hrt, hi, lo)) {
+      CRuntimeData old = *slot;
+      *slot = incoming;
+      old.release();
+      return true;
+    }
+    auto slot = std::make_unique<CRuntimeData>(incoming);
+    rt(hrt).setRuntimeDataImpl(
+        runtime_data_uuid(hi, lo), slot.get(), [](const void* p) {
+          auto* s = static_cast<CRuntimeData*>(const_cast<void*>(p));
+          s->release();
+          delete s;
+        });
+    slot.release();
+    return true;
+  } catch (const std::exception& e) {
+    incoming.release();
+    set_native_error(hrt, e.what());
+    return false;
+  } catch (...) {
+    incoming.release();
+    set_native_error(hrt, "unknown C++ exception");
+    return false;
+  }
+}
+
+void* hermes__Runtime__GetData(HermesRt* hrt, uint64_t hi, uint64_t lo) {
+  HERMES_TRY
+  CRuntimeData* slot = runtime_data_slot(hrt, hi, lo);
+  return slot ? slot->data : nullptr;
+  HERMES_CATCH_PTR(hrt)
+}
+
+void* hermes__Runtime__GetDataIf(
+    HermesRt* hrt,
+    uint64_t hi,
+    uint64_t lo,
+    HermesRuntimeDataDeleter expected_deleter) {
+  HERMES_TRY
+  CRuntimeData* slot = runtime_data_slot(hrt, hi, lo);
+  if (!slot || slot->deleter != expected_deleter) return nullptr;
+  return slot->data;
+  HERMES_CATCH_PTR(hrt)
 }
 
 bool hermes__Runtime__HasPendingError(const HermesRt* hrt) {
