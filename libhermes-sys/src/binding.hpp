@@ -754,6 +754,52 @@ void hermes__Runtime__ClearEventLoopControl(HermesRt* rt);
 bool hermes__Task__Run(HermesRt* rt, HermesTask* task);
 void hermes__Task__Delete(HermesTask* task);
 
+#ifdef JSI_UNSTABLE
+// ---------------------------------------------------------------------------
+// Structured clone (jsi::ISerialization, unstable). Only declared when the
+// engine and the binding are built with JSI_UNSTABLE.
+// ---------------------------------------------------------------------------
+
+// Opaque handle to a jsi::Serialized. It is not tied to the runtime that
+// made it, and may be deleted, or deserialized into another Hermes runtime,
+// on any thread.
+typedef struct HermesSerialized HermesSerialized;
+
+// Structured-clone `val`. The result can be deserialized any number of times
+// with hermes__Runtime__Deserialize. Returns null on failure, for example
+// for a function, symbol or host object.
+HermesSerialized* hermes__Runtime__Serialize(
+    HermesRt* rt,
+    const struct HermesValue* val);
+
+// Fails for a handle made by hermes__Runtime__SerializeWithTransfer.
+struct HermesValue hermes__Runtime__Deserialize(
+    HermesRt* rt,
+    const HermesSerialized* serialized);
+
+// Like Serialize, but moves the ArrayBuffers in the Array `transfer_list`
+// into the result instead of copying them, detaching them in this runtime.
+// Fails if a HermesMutableBuffer handle of one of them is alive. The result
+// can be deserialized once, with hermes__Runtime__DeserializeWithTransfer.
+HermesSerialized* hermes__Runtime__SerializeWithTransfer(
+    HermesRt* rt,
+    const struct HermesValue* val,
+    const void* transfer_list);
+
+// Returns an Array PointerValue holding the value followed by the
+// transferred ArrayBuffers, or null on failure. Either way the content of
+// `serialized` is consumed; the handle itself must still be deleted. Fails
+// for a handle made by hermes__Runtime__Serialize.
+void* hermes__Runtime__DeserializeWithTransfer(
+    HermesRt* rt,
+    HermesSerialized* serialized);
+
+// True for a handle made by hermes__Runtime__SerializeWithTransfer.
+bool hermes__Serialized__IsTransfer(const HermesSerialized* serialized);
+
+void hermes__Serialized__Delete(HermesSerialized* serialized);
+#endif // JSI_UNSTABLE
+
 #ifdef __cplusplus
 } // extern "C"
 #endif

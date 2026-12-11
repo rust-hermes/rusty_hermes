@@ -53,6 +53,8 @@ mod persistent;
 mod prepared_js;
 mod promise;
 mod propnameid;
+#[cfg(feature = "jsi-unstable")]
+mod serialization;
 mod string;
 mod symbol;
 mod typed_array;
@@ -72,6 +74,8 @@ pub use prepared_js::PreparedJavaScript;
 pub use promise::PromiseRejectionTracker;
 pub use propnameid::PropNameId;
 pub use rusty_hermes_macros::{FromJs, IntoJs, hermes_op};
+#[cfg(feature = "jsi-unstable")]
+pub use serialization::Serialized;
 pub use string::JsString;
 pub use symbol::Symbol;
 pub use typed_array::{TypedArray, Uint8Array};

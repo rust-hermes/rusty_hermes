@@ -67,6 +67,14 @@ fn main() {
         config.define("HERMES_MEMORY_INSTRUMENTATION", "ON");
     }
 
+    // JSI's unstable interfaces (`jsi::ISerialization`). The same define is
+    // passed to the binding below: it decides which interfaces the runtime
+    // class implements, so the engine and the binding must agree on it.
+    let jsi_unstable = env::var_os("CARGO_FEATURE_JSI_UNSTABLE").is_some();
+    if jsi_unstable {
+        config.define("JSI_UNSTABLE", "ON");
+    }
+
     // Intl (ECMA-402). Hermes only ships native Intl backends for Apple and
     // Android; the `intl` feature enables it where supported.
     let intl = env::var_os("CARGO_FEATURE_INTL").is_some();
@@ -112,6 +120,9 @@ fn main() {
         for flag in WASI_EH_FLAGS {
             binding.flag(flag);
         }
+    }
+    if jsi_unstable {
+        binding.define("JSI_UNSTABLE", None);
     }
     binding.compile("hermes_binding");
 

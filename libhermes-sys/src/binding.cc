@@ -509,10 +509,21 @@ static void release_c_value(HermesValue& val) {
 // Helper classes for HostObject, NativeState, ArrayBuffer, PreparedJS
 // ---------------------------------------------------------------------------
 
+#ifdef JSI_UNSTABLE
+#include <atomic>
+#endif
+
 class OwnedMutableBuffer : public jsi::MutableBuffer {
   std::vector<uint8_t> buf_;
 
  public:
+#ifdef JSI_UNSTABLE
+  // Number of HermesMutableBuffer handles sharing this memory. A transferred
+  // ArrayBuffer may move to a runtime on another thread, which is only sound
+  // while no handle can still reach the memory from the thread it left.
+  std::atomic<size_t> handles{0};
+#endif
+
   explicit OwnedMutableBuffer(size_t size) : buf_(size, 0) {}
   size_t size() const override { return buf_.size(); }
   uint8_t* data() override { return buf_.data(); }
@@ -620,6 +631,22 @@ struct HermesPreparedJs {
 
 struct HermesMutableBuffer {
   std::shared_ptr<jsi::MutableBuffer> buffer;
+#ifdef JSI_UNSTABLE
+  // Keep OwnedMutableBuffer::handles in step with the handles that exist.
+  explicit HermesMutableBuffer(std::shared_ptr<jsi::MutableBuffer> b)
+      : buffer(std::move(b)) {
+    if (auto* owned = dynamic_cast<OwnedMutableBuffer*>(buffer.get())) {
+      owned->handles.fetch_add(1);
+    }
+  }
+  HermesMutableBuffer(const HermesMutableBuffer&) = delete;
+  HermesMutableBuffer& operator=(const HermesMutableBuffer&) = delete;
+  ~HermesMutableBuffer() {
+    if (auto* owned = dynamic_cast<OwnedMutableBuffer*>(buffer.get())) {
+      owned->handles.fetch_sub(1);
+    }
+  }
+#endif
 };
 
 struct HermesTask {
@@ -2414,5 +2441,145 @@ bool hermes__Task__Run(HermesRt* hrt, HermesTask* task) {
 void hermes__Task__Delete(HermesTask* task) {
   delete task;
 }
+
+#ifdef JSI_UNSTABLE
+// ---------------------------------------------------------------------------
+// Structured clone (jsi::ISerialization, unstable)
+// ---------------------------------------------------------------------------
+
+// Exactly one of the two pointers is ever set. JSI returns a shared_ptr from
+// serialize() (reusable) and a unique_ptr from serializeWithTransfer()
+// (consumed by the one deserializeWithTransfer() call), and Hermes cannot
+// read one kind through the other entry point.
+struct HermesSerialized {
+  std::shared_ptr<jsi::Serialized> shared;
+  std::unique_ptr<jsi::Serialized> transfer;
+  bool is_transfer;
+};
+
+// Throws (rather than returning null) so callers stay inside HERMES_TRY. The
+// cast fails if the engine was built without JSI_UNSTABLE.
+static jsi::ISerialization* getISerialization(HermesRt* hrt) {
+  auto* ser = jsi::castInterface<jsi::ISerialization>(hrt->runtime.get());
+  if (!ser) {
+    throw jsi::JSINativeException(
+        "this Hermes build does not implement jsi::ISerialization");
+  }
+  return ser;
+}
+
+// True if `ab` is backed by native memory that a HermesMutableBuffer handle
+// still shares. Buffers allocated by the engine, and detached ones, have no
+// MutableBuffer. Runs no JavaScript.
+static bool has_mutable_buffer_handles(
+    jsi::Runtime& runtime,
+    const jsi::ArrayBuffer& ab) {
+  auto mb = ab.tryGetMutableBuffer(runtime);
+  if (!mb) return false;
+  auto* owned = dynamic_cast<OwnedMutableBuffer*>(mb.get());
+  // The binding creates no other kind; refuse one it knows nothing about.
+  return !owned || owned->handles.load() != 0;
+}
+
+static const char* const kTransferWithHandles =
+    "cannot transfer an ArrayBuffer while a MutableBuffer obtained from it "
+    "is alive";
+
+HermesSerialized* hermes__Runtime__Serialize(
+    HermesRt* hrt,
+    const struct HermesValue* val) {
+  HERMES_TRY
+  auto* ser = getISerialization(hrt);
+  jsi::Value value = c_to_jsi_value(rt(hrt), val);
+  auto out = ser->serialize(value);
+  return new HermesSerialized{std::move(out), nullptr, false};
+  HERMES_CATCH_PTR(hrt)
+}
+
+struct HermesValue hermes__Runtime__Deserialize(
+    HermesRt* hrt,
+    const HermesSerialized* serialized) {
+  HERMES_TRY
+  if (serialized->is_transfer) {
+    throw jsi::JSINativeException(
+        "a value serialized with a transfer list must be deserialized with "
+        "deserializeWithTransfer");
+  }
+  auto* ser = getISerialization(hrt);
+  jsi::Value result = ser->deserialize(serialized->shared);
+  return jsi_value_to_c(rt(hrt), std::move(result));
+  HERMES_CATCH_VALUE(hrt)
+}
+
+HermesSerialized* hermes__Runtime__SerializeWithTransfer(
+    HermesRt* hrt,
+    const struct HermesValue* val,
+    const void* transfer_list) {
+  HERMES_TRY
+  auto* ser = getISerialization(hrt);
+  jsi::Value value = c_to_jsi_value(rt(hrt), val);
+  Borrowed<jsi::Array> list(transfer_list);
+  // Refuse buffers with live handles, and detached ones, before anything is
+  // detached: Hermes only notices a detached buffer after it has detached the
+  // ones listed before it, whose contents are then lost. This is a courtesy
+  // only: reading the list and serializing the value can both run
+  // JavaScript, which could change the list or (through a host function)
+  // create a handle afterwards. DeserializeWithTransfer checks the handles
+  // again, on the buffers that were really transferred.
+  size_t count = list.get().size(rt(hrt));
+  for (size_t i = 0; i < count; i++) {
+    jsi::Value element = list.get().getValueAtIndex(rt(hrt), i);
+    if (!element.isObject()) continue;
+    jsi::Object obj = element.getObject(rt(hrt));
+    if (!obj.isArrayBuffer(rt(hrt))) continue;
+    jsi::ArrayBuffer ab = obj.getArrayBuffer(rt(hrt));
+    if (ab.detached(rt(hrt))) {
+      throw jsi::JSINativeException(
+          "Detached ArrayBuffers are not serializable");
+    }
+    if (has_mutable_buffer_handles(rt(hrt), ab)) {
+      throw jsi::JSINativeException(kTransferWithHandles);
+    }
+  }
+  auto out = ser->serializeWithTransfer(value, list.get());
+  return new HermesSerialized{nullptr, std::move(out), true};
+  HERMES_CATCH_PTR(hrt)
+}
+
+void* hermes__Runtime__DeserializeWithTransfer(
+    HermesRt* hrt,
+    HermesSerialized* serialized) {
+  HERMES_TRY
+  if (!serialized->is_transfer) {
+    throw jsi::JSINativeException(
+        "a value serialized without a transfer list must be deserialized "
+        "with deserialize");
+  }
+  auto* ser = getISerialization(hrt);
+  // Resets `serialized->transfer`, whether or not it succeeds.
+  jsi::Array result = ser->deserializeWithTransfer(serialized->transfer);
+  // Elements 1.. are the transferred ArrayBuffers. The engine stored them in
+  // a fresh array that no script has seen, so reading them runs no
+  // JavaScript. If one still has a handle, drop the whole result: the
+  // buffers then stay unreachable in this runtime.
+  size_t count = result.size(rt(hrt));
+  for (size_t i = 1; i < count; i++) {
+    jsi::Object obj = result.getValueAtIndex(rt(hrt), i).asObject(rt(hrt));
+    if (has_mutable_buffer_handles(rt(hrt), obj.getArrayBuffer(rt(hrt)))) {
+      throw jsi::JSINativeException(kTransferWithHandles);
+    }
+  }
+  return steal_pointer(std::move(result));
+  HERMES_CATCH_PTR(hrt)
+}
+
+bool hermes__Serialized__IsTransfer(const HermesSerialized* serialized) {
+  return serialized->is_transfer;
+}
+
+void hermes__Serialized__Delete(HermesSerialized* serialized) {
+  delete serialized;
+}
+#endif // JSI_UNSTABLE
 
 } // extern "C"
