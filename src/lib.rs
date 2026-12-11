@@ -233,6 +233,7 @@ pub(crate) fn same_runtime(a: &Runtime, b: &Runtime) -> Result<()> {
 pub struct RuntimeConfig {
     raw: HermesRuntimeConfig,
     gc_name: Option<String>,
+    tripwire: Option<Box<TripwireFn>>,
 }
 
 impl RuntimeConfig {
@@ -243,6 +244,7 @@ impl RuntimeConfig {
         RuntimeConfigBuilder(RuntimeConfig {
             raw: unsafe { raw.assume_init() },
             gc_name: None,
+            tripwire: None,
         })
     }
 }
@@ -251,6 +253,95 @@ impl Default for RuntimeConfig {
     fn default() -> Self {
         Self::builder().build()
     }
+}
+
+/// How source code is compiled to bytecode (mirrors Hermes's
+/// `CompilationMode`). See [`RuntimeConfigBuilder::compilation_mode`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CompilationMode {
+    /// Compile small sources eagerly and large ones lazily, function by
+    /// function, as they are first called. The engine default.
+    #[default]
+    Smart,
+    /// Compile everything up front.
+    ForceEager,
+    /// Compile every function lazily, whatever the size of the source.
+    ForceLazy,
+}
+
+/// How aggressively the GC returns unused memory to the OS (mirrors Hermes's
+/// `ReleaseUnused`). See [`RuntimeConfigBuilder::release_unused`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ReleaseUnused {
+    /// Do not release unused memory.
+    None,
+    /// Release unused old-generation memory on full collections. The engine
+    /// default.
+    #[default]
+    Old,
+    /// Also release young-generation memory, on full collections only.
+    YoungOnFull,
+    /// Also release young-generation memory on young-generation collections.
+    YoungAlways,
+}
+
+/// Passed to a GC tripwire callback when it fires. See
+/// [`RuntimeConfigBuilder::gc_tripwire`].
+pub struct TripwireContext<'a> {
+    raw: *mut HermesGCTripwireContext,
+    _marker: PhantomData<&'a mut ()>,
+}
+
+impl TripwireContext<'_> {
+    /// Write a heap snapshot (Chrome `.heapsnapshot` format) to `path`.
+    ///
+    /// Fails unless the engine was built with memory instrumentation (the
+    /// `memory-instrumentation` cargo feature). No collection is run first,
+    /// but the tripwire fires just after one.
+    pub fn create_snapshot_to_file(&self, path: &str) -> Result<()> {
+        let code = unsafe {
+            hermes__GCTripwireContext__CreateSnapshotToFile(
+                self.raw,
+                path.as_ptr().cast(),
+                path.len(),
+            )
+        };
+        if code == 0 {
+            Ok(())
+        } else {
+            Err(Error::RuntimeError(format!(
+                "failed to write a heap snapshot to {path}: {}",
+                std::io::Error::from_raw_os_error(code)
+            )))
+        }
+    }
+}
+
+impl std::fmt::Debug for TripwireContext<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "TripwireContext({:?})", self.raw)
+    }
+}
+
+type TripwireFn = Box<dyn FnMut(&TripwireContext<'_>) + Send>;
+
+unsafe extern "C" fn tripwire_trampoline(
+    ctx: *mut HermesGCTripwireContext,
+    user_data: *mut c_void,
+) {
+    let callback = unsafe { &mut *(user_data as *mut TripwireFn) };
+    let ctx = TripwireContext {
+        raw: ctx,
+        _marker: PhantomData,
+    };
+    // This runs in the middle of a collection, where no JS error can be
+    // raised, so a panic is contained and dropped instead of unwinding into
+    // the engine.
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(&ctx)));
+}
+
+unsafe extern "C" fn tripwire_finalizer(user_data: *mut c_void) {
+    drop(unsafe { Box::from_raw(user_data as *mut TripwireFn) });
 }
 
 /// Builder for [`RuntimeConfig`].
@@ -359,6 +450,116 @@ impl RuntimeConfigBuilder {
         self
     }
 
+    /// Emit async break checks into code compiled from source. Default:
+    /// `true`.
+    ///
+    /// Despite the upstream name (`AsyncBreakCheckInEval`), this covers all
+    /// source the runtime compiles: [`Runtime::eval`],
+    /// [`Runtime::prepare_javascript`] and JS `eval()` / `Function()`. The
+    /// checks are the only points where [`Runtime::watch_time_limit`] and
+    /// [`InterruptHandle::trigger_timeout`] can stop running code, so with
+    /// `false` neither can interrupt code compiled from source (a
+    /// `while (true) {}` then runs forever). Precompiled bytecode is not
+    /// affected either way: it is interruptible only if it was compiled with
+    /// the checks (`hermesc -emit-async-break-check`).
+    ///
+    /// On WASI the time limit is polled from the same checks, so the same
+    /// coupling applies there.
+    pub fn async_break_check_in_eval(mut self, v: bool) -> Self {
+        self.0.raw.async_break_check_in_eval = v;
+        self
+    }
+
+    /// Run the optimizer on code compiled by JS `eval()` and `Function()`.
+    /// Default: `false`.
+    pub fn optimized_eval(mut self, v: bool) -> Self {
+        self.0.raw.optimized_eval = v;
+        self
+    }
+
+    /// Verify the IR generated for JS `eval()` and `Function()`. A compiler
+    /// debugging aid. Default: `false`.
+    pub fn verify_eval_ir(mut self, v: bool) -> Self {
+        self.0.raw.verify_eval_ir = v;
+        self
+    }
+
+    /// Bytes of native stack that must remain free; below that the engine
+    /// reports a stack overflow as a JS `RangeError`. Default: `65536`
+    /// (64 KiB).
+    ///
+    /// Lowering it lets native code called near the limit (host functions
+    /// included) run out of real stack and crash the process.
+    pub fn native_stack_gap(mut self, bytes: u32) -> Self {
+        self.0.raw.native_stack_gap = bytes;
+        self
+    }
+
+    /// Register the runtime with the sampling profiler as it is created, as
+    /// if by [`Runtime::register_for_profiling`]. Ignored where the engine
+    /// has no sampling profiler, as on WebAssembly. Default: `false`.
+    pub fn enable_sample_profiling(mut self, v: bool) -> Self {
+        self.0.raw.enable_sample_profiling = v;
+        self
+    }
+
+    /// Track which pages of bytecode files are read (signal-based, slows
+    /// execution down). Default: `false`.
+    ///
+    /// Upstream only implements the tracker in builds with Meta's `sigmux`
+    /// library, which the open-source engine built by this crate lacks, so
+    /// here the flag is accepted but records nothing.
+    pub fn track_io(mut self, v: bool) -> Self {
+        self.0.raw.track_io = v;
+        self
+    }
+
+    /// Raw VM experiment flags, a bit set from `hermes/VM/VMExperiments.h`
+    /// (for example `1 << 7`, `VerifyBytecodeChecksum`). Default: `0`.
+    ///
+    /// The bits are engine internals and change between Hermes versions.
+    /// The `IdleTimeGC` bit is controlled by
+    /// [`idle_time_gc`](Self::idle_time_gc), which is combined with these
+    /// flags.
+    pub fn vm_experiment_flags(mut self, flags: u32) -> Self {
+        self.0.raw.vm_experiment_flags = flags;
+        self
+    }
+
+    /// How many times the JIT may recompile one function; `0` disables
+    /// recompilation and values above 255 are treated as 255. Default: `2`.
+    pub fn jit_max_recompiles(mut self, v: u32) -> Self {
+        self.0.raw.jit_max_recompiles = v;
+        self
+    }
+
+    /// Number of by-id property access declines in one JIT-compiled function
+    /// body before a recompile is considered; `0` is treated as 1.
+    /// Default: `64`.
+    pub fn jit_recompile_threshold(mut self, v: u32) -> Self {
+        self.0.raw.jit_recompile_threshold = v;
+        self
+    }
+
+    /// Choose lazy or eager compilation of source code. Default:
+    /// [`CompilationMode::Smart`].
+    pub fn compilation_mode(mut self, mode: CompilationMode) -> Self {
+        self.0.raw.compilation_mode = match mode {
+            CompilationMode::Smart => HermesCompilationMode_Smart,
+            CompilationMode::ForceEager => HermesCompilationMode_ForceEager,
+            CompilationMode::ForceLazy => HermesCompilationMode_ForceLazy,
+        };
+        self
+    }
+
+    /// Increase compliance with test262 in code compiled by JS `eval()` and
+    /// `Function()`, at the cost of extra checks at run time. Default:
+    /// `false`.
+    pub fn test262(mut self, v: bool) -> Self {
+        self.0.raw.test262 = v;
+        self
+    }
+
     /// Initial JS heap size in bytes. Default: the engine default (32 MiB).
     pub fn init_heap_size(mut self, bytes: usize) -> Self {
         self.0.raw.gc_init_heap_size = bytes;
@@ -381,6 +582,84 @@ impl RuntimeConfigBuilder {
     /// Record GC statistics (see [`Runtime::heap_info`]). Default: `false`.
     pub fn record_gc_stats(mut self, v: bool) -> Self {
         self.0.raw.gc_should_record_stats = v;
+        self
+    }
+
+    /// Heap sizing heuristic: the fraction of the heap the GC aims to have
+    /// occupied by live data after a collection. Lower values trade memory
+    /// for fewer collections. Default: `0.5`.
+    ///
+    /// The value is clamped to `0.01..=1.0`; NaN is ignored.
+    pub fn occupancy_target(mut self, fraction: f64) -> Self {
+        if !fraction.is_nan() {
+            self.0.raw.gc_occupancy_target = fraction.clamp(0.01, 1.0);
+        }
+        self
+    }
+
+    /// How aggressively to return unused memory to the OS. Default:
+    /// [`ReleaseUnused::Old`].
+    ///
+    /// This is a hint. The Hades collector built by this crate stores it
+    /// but does not currently act on it.
+    pub fn release_unused(mut self, v: ReleaseUnused) -> Self {
+        self.0.raw.gc_should_release_unused = match v {
+            ReleaseUnused::None => HermesReleaseUnused_None,
+            ReleaseUnused::Old => HermesReleaseUnused_Old,
+            ReleaseUnused::YoungOnFull => HermesReleaseUnused_YoungOnFull,
+            ReleaseUnused::YoungAlways => HermesReleaseUnused_YoungAlways,
+        };
+        self
+    }
+
+    /// Allocate new objects in the young generation (`true`) or directly in
+    /// the old generation (`false`), which suits a startup phase where
+    /// nearly everything survives. Default: `true`.
+    pub fn alloc_in_young(mut self, v: bool) -> Self {
+        self.0.raw.gc_alloc_in_young = v;
+        self
+    }
+
+    /// With [`alloc_in_young(false)`](Self::alloc_in_young), switch back to
+    /// young-generation allocation when JavaScript reports time-to-interactive
+    /// with `HermesInternal.ttiReached()`. Default: `false`.
+    pub fn revert_to_yg_at_tti(mut self, v: bool) -> Self {
+        self.0.raw.gc_revert_to_yg_at_tti = v;
+        self
+    }
+
+    /// Overwrite the young generation with invalid data after each
+    /// collection, to make use of dead objects fail fast. A debugging aid.
+    /// Default: `false`.
+    pub fn overwrite_dead_yg_objects(mut self, v: bool) -> Self {
+        self.0.raw.gc_overwrite_dead_yg_objects = v;
+        self
+    }
+
+    /// Install a heap-size tripwire: `callback` is called when a collection
+    /// leaves at least `limit_bytes` of live data (JS heap plus external
+    /// memory). Unlike [`max_heap_size`](Self::max_heap_size) nothing fails;
+    /// it is a hook for reporting or capturing a heap that grew unexpectedly
+    /// large. Default: no tripwire.
+    ///
+    /// The callback fires at most once per runtime. The size is only
+    /// checked after a full (old generation) collection has completed, so it
+    /// may fire some time after the limit was crossed, or never for a
+    /// short-lived runtime.
+    ///
+    /// It runs on the runtime's thread in the middle of a collection, so it
+    /// must not use the runtime or any JS value; capture what it needs
+    /// instead. A panic inside it is caught and dropped. The callback is
+    /// freed when the runtime is dropped, or with the configuration if no
+    /// runtime is created from it.
+    pub fn gc_tripwire(
+        mut self,
+        limit_bytes: usize,
+        callback: impl FnMut(&TripwireContext<'_>) + Send + 'static,
+    ) -> Self {
+        self.0.raw.gc_tripwire_limit = limit_bytes;
+        let callback: TripwireFn = Box::new(callback);
+        self.0.tripwire = Some(Box::new(callback));
         self
     }
 
@@ -426,6 +705,12 @@ impl Runtime {
         if let Some(name) = &config.gc_name {
             raw.gc_name = name.as_ptr().cast();
             raw.gc_name_len = name.len();
+        }
+        if let Some(tripwire) = config.tripwire {
+            // The binding owns the callback from here on, even on failure.
+            raw.gc_tripwire_callback = Some(tripwire_trampoline);
+            raw.gc_tripwire_user_data = Box::into_raw(tripwire).cast();
+            raw.gc_tripwire_finalizer = Some(tripwire_finalizer);
         }
         Self::from_raw_owned(unsafe { hermes__Runtime__NewWithConfig(&raw) })
     }

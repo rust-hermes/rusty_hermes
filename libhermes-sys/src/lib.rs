@@ -83,6 +83,24 @@ pub struct HermesInterruptHandle {
     _private: [u8; 0],
 }
 
+/// Opaque handle to the context passed to a GC tripwire callback.
+#[repr(C)]
+pub struct HermesGCTripwireContext {
+    _private: [u8; 0],
+}
+
+/// Compilation modes, for `HermesRuntimeConfig::compilation_mode`.
+pub const HermesCompilationMode_Smart: i32 = 0;
+pub const HermesCompilationMode_ForceEager: i32 = 1;
+pub const HermesCompilationMode_ForceLazy: i32 = 2;
+
+/// How aggressively to return unused memory to the OS, for
+/// `HermesRuntimeConfig::gc_should_release_unused`.
+pub const HermesReleaseUnused_None: i32 = 0;
+pub const HermesReleaseUnused_Old: i32 = 1;
+pub const HermesReleaseUnused_YoungOnFull: i32 = 2;
+pub const HermesReleaseUnused_YoungAlways: i32 = 3;
+
 /// Standard JS error types, for `hermes__Runtime__CreateError`.
 pub const HermesErrorKind_Error: i32 = 0;
 pub const HermesErrorKind_EvalError: i32 = 1;
@@ -141,6 +159,19 @@ pub struct HermesRuntimeConfig {
     pub bytecode_warmup_percent: u32,
     pub randomize_memory_layout: bool,
     pub idle_time_gc: bool,
+    pub async_break_check_in_eval: bool,
+    pub optimized_eval: bool,
+    pub verify_eval_ir: bool,
+    pub native_stack_gap: u32,
+    pub enable_sample_profiling: bool,
+    pub track_io: bool,
+    /// `hermes::vm::experiments` bits. `idle_time_gc` is OR-ed in on top.
+    pub vm_experiment_flags: u32,
+    pub jit_max_recompiles: u32,
+    pub jit_recompile_threshold: u32,
+    /// One of the `HermesCompilationMode_*` constants.
+    pub compilation_mode: i32,
+    pub test262: bool,
     /// Initial GC heap size in bytes; 0 means the Hermes default.
     pub gc_init_heap_size: usize,
     /// Maximum GC heap size in bytes; 0 means the Hermes default.
@@ -149,7 +180,31 @@ pub struct HermesRuntimeConfig {
     pub gc_name: *const c_char,
     pub gc_name_len: usize,
     pub gc_should_record_stats: bool,
+    pub gc_occupancy_target: f64,
+    /// One of the `HermesReleaseUnused_*` constants.
+    pub gc_should_release_unused: i32,
+    pub gc_alloc_in_young: bool,
+    pub gc_revert_to_yg_at_tti: bool,
+    pub gc_overwrite_dead_yg_objects: bool,
+    /// Live heap size in bytes at which the tripwire fires.
+    pub gc_tripwire_limit: usize,
+    /// Tripwire callback, or `None` for no tripwire.
+    pub gc_tripwire_callback: Option<HermesGCTripwireCallback>,
+    /// Passed to the tripwire callback. `hermes__Runtime__NewWithConfig`
+    /// takes ownership of it whether or not it succeeds.
+    pub gc_tripwire_user_data: *mut c_void,
+    /// Called on `gc_tripwire_user_data` once the runtime is gone.
+    pub gc_tripwire_finalizer: Option<HermesGCTripwireFinalizer>,
 }
+
+/// GC tripwire callback. Runs on the runtime's thread in the middle of a
+/// collection, at most once per runtime. It must not call into the runtime
+/// and must not unwind. `ctx` is only valid for the duration of the call.
+pub type HermesGCTripwireCallback =
+    unsafe extern "C" fn(ctx: *mut HermesGCTripwireContext, user_data: *mut c_void);
+
+/// Called when the tripwire state is released.
+pub type HermesGCTripwireFinalizer = unsafe extern "C" fn(user_data: *mut c_void);
 
 /// Fatal handler callback signature.
 pub type HermesFatalHandler = unsafe extern "C" fn(msg: *const u8, len: usize);
@@ -237,6 +292,14 @@ unsafe extern "C" {
 
     /// Fill `out` with the engine's default configuration.
     pub fn hermes__RuntimeConfig__Default(out: *mut HermesRuntimeConfig);
+
+    /// Write a heap snapshot to `path` from inside a tripwire callback.
+    /// Returns 0 on success and an errno value otherwise.
+    pub fn hermes__GCTripwireContext__CreateSnapshotToFile(
+        ctx: *mut HermesGCTripwireContext,
+        path: *const c_char,
+        path_len: usize,
+    ) -> i32;
 
     // -----------------------------------------------------------------------
     // Runtime lifecycle

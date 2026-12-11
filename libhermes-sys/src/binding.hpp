@@ -130,6 +130,34 @@ enum HermesErrorKind {
 // Runtime configuration
 // ---------------------------------------------------------------------------
 
+// Lazy/eager compilation of source (mirror hermes::vm::CompilationMode).
+enum HermesCompilationMode {
+  HermesCompilationMode_Smart = 0,
+  HermesCompilationMode_ForceEager = 1,
+  HermesCompilationMode_ForceLazy = 2,
+};
+
+// How aggressively to return unused memory to the OS (mirror
+// hermes::vm::ReleaseUnused).
+enum HermesReleaseUnused {
+  HermesReleaseUnused_None = 0,
+  HermesReleaseUnused_Old = 1,
+  HermesReleaseUnused_YoungOnFull = 2,
+  HermesReleaseUnused_YoungAlways = 3,
+};
+
+// Opaque handle to the hermes::vm::GCTripwireContext passed to a tripwire
+// callback. Valid only for the duration of that call.
+typedef struct HermesGCTripwireContext HermesGCTripwireContext;
+
+// GC tripwire callback. Runs on the runtime's thread in the middle of a
+// collection, at most once per runtime: it must not call into the runtime
+// and must not unwind.
+typedef void (*HermesGCTripwireCallback)(
+    HermesGCTripwireContext* ctx,
+    void* user_data);
+typedef void (*HermesGCTripwireFinalizer)(void* user_data);
+
 struct HermesRuntimeConfig {
   bool enable_eval;
   bool es6_proxy;
@@ -147,16 +175,50 @@ struct HermesRuntimeConfig {
   unsigned bytecode_warmup_percent;
   bool randomize_memory_layout;
   bool idle_time_gc;
+  bool async_break_check_in_eval;
+  bool optimized_eval;
+  bool verify_eval_ir;
+  unsigned native_stack_gap;
+  bool enable_sample_profiling;
+  bool track_io;
+  // hermes::vm::experiments bits. idle_time_gc is OR-ed in on top.
+  uint32_t vm_experiment_flags;
+  unsigned jit_max_recompiles;
+  unsigned jit_recompile_threshold;
+  int compilation_mode; // enum HermesCompilationMode
+  bool test262;
   // GC configuration. A size of 0 means "Hermes default".
   size_t gc_init_heap_size;
   size_t gc_max_heap_size;
   const char* gc_name; // may be NULL; borrowed for the duration of the call
   size_t gc_name_len;
   bool gc_should_record_stats;
+  double gc_occupancy_target;
+  int gc_should_release_unused; // enum HermesReleaseUnused
+  bool gc_alloc_in_young;
+  bool gc_revert_to_yg_at_tti;
+  bool gc_overwrite_dead_yg_objects;
+  // GC tripwire: `gc_tripwire_callback` is called once, after a collection
+  // that leaves at least `gc_tripwire_limit` bytes live. A NULL callback
+  // means no tripwire. hermes__Runtime__NewWithConfig takes ownership of
+  // `gc_tripwire_user_data` whether or not it succeeds, and calls
+  // `gc_tripwire_finalizer` (if any) on it once the runtime is gone.
+  size_t gc_tripwire_limit;
+  HermesGCTripwireCallback gc_tripwire_callback;
+  void* gc_tripwire_user_data;
+  HermesGCTripwireFinalizer gc_tripwire_finalizer;
 };
 
 // Fill `out` with the engine's default configuration.
 void hermes__RuntimeConfig__Default(struct HermesRuntimeConfig* out);
+
+// Write a heap snapshot to `path` from inside a tripwire callback. Returns 0
+// on success and an errno value otherwise (ENOSYS when the engine was built
+// without memory instrumentation).
+int hermes__GCTripwireContext__CreateSnapshotToFile(
+    HermesGCTripwireContext* ctx,
+    const char* path,
+    size_t path_len);
 
 // Fatal handler callback signature.
 typedef void (*HermesFatalHandler)(const char* msg, size_t len);
