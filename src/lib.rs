@@ -78,6 +78,7 @@ pub use typed_array::{TypedArray, Uint8Array};
 pub use value::{Value, ValueKind};
 pub use weak_object::WeakObject;
 // Re-exported so users don't need libhermes_sys directly.
+pub use libhermes_sys::HermesExternalBufferFinalizer;
 pub use libhermes_sys::HermesFatalHandler;
 pub use libhermes_sys::HermesNativeStateFinalizer;
 pub use libhermes_sys::{

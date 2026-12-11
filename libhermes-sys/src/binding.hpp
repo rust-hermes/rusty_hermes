@@ -92,6 +92,15 @@ typedef struct HermesPreparedJs HermesPreparedJs;
 // Opaque handle to a jsi::MutableBuffer shared with an ArrayBuffer.
 typedef struct HermesMutableBuffer HermesMutableBuffer;
 
+// Called when the engine lets go of the memory given to
+// hermes__ArrayBuffer__NewExternal. The binding owns user_data from the
+// moment NewExternal is called: on failure the finalizer has already run by
+// the time NULL is returned. It runs exactly once, on whichever thread drops
+// the last reference: the garbage collector's (which may be a background
+// thread), the one destroying the runtime, or the one deleting the last
+// HermesMutableBuffer.
+typedef void (*HermesExternalBufferFinalizer)(void* user_data);
+
 // Opaque handle to a task scheduled by the runtime via the event loop control.
 typedef struct HermesTask HermesTask;
 
@@ -498,6 +507,16 @@ void hermes__Array__Release(void* pv);
 // ---------------------------------------------------------------------------
 
 void* hermes__ArrayBuffer__New(HermesRt* rt, size_t size);
+// Wraps `len` bytes at `data` without copying them. The memory must stay
+// valid until `finalizer` (which may be NULL) is called with `user_data`.
+// `data` may be NULL only if `len` is 0. Returns NULL on failure, with the
+// finalizer already run.
+void* hermes__ArrayBuffer__NewExternal(
+    HermesRt* rt,
+    uint8_t* data,
+    size_t len,
+    HermesExternalBufferFinalizer finalizer,
+    void* user_data);
 size_t hermes__ArrayBuffer__Size(HermesRt* rt, const void* buf);
 uint8_t* hermes__ArrayBuffer__Data(HermesRt* rt, const void* buf);
 // ArrayBuffer is an Object; release with hermes__Object__Release.
