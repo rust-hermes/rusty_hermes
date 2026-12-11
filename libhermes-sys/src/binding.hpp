@@ -150,6 +150,34 @@ enum HermesErrorKind {
 // Runtime configuration
 // ---------------------------------------------------------------------------
 
+// Lazy/eager compilation of source (mirror hermes::vm::CompilationMode).
+enum HermesCompilationMode {
+  HermesCompilationMode_Smart = 0,
+  HermesCompilationMode_ForceEager = 1,
+  HermesCompilationMode_ForceLazy = 2,
+};
+
+// How aggressively to return unused memory to the OS (mirror
+// hermes::vm::ReleaseUnused).
+enum HermesReleaseUnused {
+  HermesReleaseUnused_None = 0,
+  HermesReleaseUnused_Old = 1,
+  HermesReleaseUnused_YoungOnFull = 2,
+  HermesReleaseUnused_YoungAlways = 3,
+};
+
+// Opaque handle to the hermes::vm::GCTripwireContext passed to a tripwire
+// callback. Valid only for the duration of that call.
+typedef struct HermesGCTripwireContext HermesGCTripwireContext;
+
+// GC tripwire callback. Runs on the runtime's thread in the middle of a
+// collection, at most once per runtime: it must not call into the runtime
+// and must not unwind.
+typedef void (*HermesGCTripwireCallback)(
+    HermesGCTripwireContext* ctx,
+    void* user_data);
+typedef void (*HermesGCTripwireFinalizer)(void* user_data);
+
 struct HermesRuntimeConfig {
   bool enable_eval;
   bool es6_proxy;
@@ -167,16 +195,54 @@ struct HermesRuntimeConfig {
   unsigned bytecode_warmup_percent;
   bool randomize_memory_layout;
   bool idle_time_gc;
+  bool async_break_check_in_eval;
+  bool optimized_eval;
+  bool verify_eval_ir;
+  unsigned native_stack_gap;
+  bool enable_sample_profiling;
+  bool track_io;
+  // hermes::vm::experiments bits. idle_time_gc is OR-ed in on top.
+  uint32_t vm_experiment_flags;
+  unsigned jit_max_recompiles;
+  unsigned jit_recompile_threshold;
+  int compilation_mode; // enum HermesCompilationMode
+  bool test262;
   // GC configuration. A size of 0 means "Hermes default".
   size_t gc_init_heap_size;
   size_t gc_max_heap_size;
   const char* gc_name; // may be NULL; borrowed for the duration of the call
   size_t gc_name_len;
   bool gc_should_record_stats;
+  double gc_occupancy_target;
+  int gc_should_release_unused; // enum HermesReleaseUnused
+  bool gc_alloc_in_young;
+  bool gc_revert_to_yg_at_tti;
+  bool gc_overwrite_dead_yg_objects;
+  // GC tripwire: `gc_tripwire_callback` is called once, after a collection
+  // that leaves at least `gc_tripwire_limit` bytes live. A NULL callback
+  // means no tripwire. hermes__Runtime__NewWithConfig takes ownership of
+  // `gc_tripwire_user_data` whether or not it succeeds, and calls
+  // `gc_tripwire_finalizer` (if any) on it once the runtime is gone.
+  size_t gc_tripwire_limit;
+  HermesGCTripwireCallback gc_tripwire_callback;
+  void* gc_tripwire_user_data;
+  HermesGCTripwireFinalizer gc_tripwire_finalizer;
 };
 
 // Fill `out` with the engine's default configuration.
 void hermes__RuntimeConfig__Default(struct HermesRuntimeConfig* out);
+
+// Fill `out` with hardenedHermesRuntimeConfig(), Hermes's starting point for
+// running untrusted JavaScript.
+void hermes__RuntimeConfig__Hardened(struct HermesRuntimeConfig* out);
+
+// Write a heap snapshot to `path` from inside a tripwire callback. Returns 0
+// on success and an errno value otherwise (ENOSYS when the engine was built
+// without memory instrumentation).
+int hermes__GCTripwireContext__CreateSnapshotToFile(
+    HermesGCTripwireContext* ctx,
+    const char* path,
+    size_t path_len);
 
 // Fatal handler callback signature.
 typedef void (*HermesFatalHandler)(const char* msg, size_t len);
@@ -733,6 +799,10 @@ bool hermes__EnableSamplingProfilerHz(double mean_hz_freq);
 void hermes__DisableSamplingProfiler(void);
 // Returns false if the trace could not be written.
 bool hermes__DumpSampledTraceToFile(const char* filename);
+// Returns the sampled trace of every registered runtime as an allocated
+// string (free with hermes__Free), or NULL on failure, as in an engine built
+// without the profiler.
+char* hermes__DumpSampledTraceAlloc(size_t* out_len);
 
 // Fatal handler
 void hermes__SetFatalHandler(HermesFatalHandler handler);
@@ -751,6 +821,12 @@ void hermes__DisableCodeCoverageProfiler(void);
 // Per-runtime profiling
 void hermes__Runtime__RegisterForProfiling(HermesRt* rt);
 void hermes__Runtime__UnregisterForProfiling(HermesRt* rt);
+// Returns this runtime's sampled trace in the format of DevTools'
+// Profiler.stop as an allocated string (free with hermes__Free), or NULL on
+// failure, as when the runtime is not registered for profiling.
+char* hermes__Runtime__SampledTraceToDevToolsJSONAlloc(
+    HermesRt* rt,
+    size_t* out_len);
 
 // Load bytecode segment
 bool hermes__Runtime__LoadSegment(
@@ -768,6 +844,16 @@ uint64_t hermes__PropNameID__GetUniqueID(HermesRt* rt, const void* pni);
 uint64_t hermes__Value__GetUniqueID(
     HermesRt* rt,
     const struct HermesValue* val);
+// Inverse of GetUniqueID. Returns an Object PointerValue, or NULL if `id`
+// does not name a live object (strings, symbols and so on do not count), or
+// on failure.
+void* hermes__Runtime__GetObjectForID(HermesRt* rt, uint64_t id);
+
+// Bytecode page-access tracking info as an allocated JSON string (free with
+// hermes__Free), or NULL on failure. See HermesRuntimeConfig.track_io.
+char* hermes__Runtime__GetIOTrackingInfoJSONAlloc(
+    HermesRt* rt,
+    size_t* out_len);
 
 // Reset timezone cache
 void hermes__Runtime__ResetTimezoneCache(HermesRt* rt);
@@ -873,6 +959,13 @@ bool hermes__Runtime__SetEventLoopControl(
 
 // Remove (and finalize) the event loop control, if any.
 void hermes__Runtime__ClearEventLoopControl(HermesRt* rt);
+
+// Returns the user data of the event loop control the runtime currently
+// uses, and writes the finalizer it was installed with, so the caller can
+// tell whose control it is. Returns NULL (and writes NULL) if there is none.
+void* hermes__Runtime__GetEventLoopControl(
+    HermesRt* rt,
+    HermesEventLoopControlFinalizer* out_finalizer);
 
 // Run a scheduled task on the runtime that scheduled it. Fails (with a
 // pending error) if the task belongs to another or a destroyed runtime, or

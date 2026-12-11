@@ -21,12 +21,14 @@
 #include <jsi/instrumentation.h>
 #include <jsi/jsi.h>
 
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -712,6 +714,14 @@ class CEventLoopControl final : public facebook::hermes::IEventLoopControl {
     if (finalizer_) finalizer_(user_data_);
   }
 
+  void* userData() const {
+    return user_data_;
+  }
+
+  HermesEventLoopControlFinalizer finalizer() const {
+    return finalizer_;
+  }
+
   void scheduleTask(const std::function<void()>& task) override {
     auto* t = new HermesTask{task, hrt_, hrt_->alive};
     t_in_schedule_callback = true;
@@ -770,8 +780,11 @@ void hermes__Free(void* ptr) {
 // Runtime configuration
 // ---------------------------------------------------------------------------
 
-void hermes__RuntimeConfig__Default(struct HermesRuntimeConfig* out) {
-  ::hermes::vm::RuntimeConfig def;
+// Flatten an engine configuration into the C struct. The tripwire callback
+// cannot be represented and is left unset.
+static void fill_config(
+    const ::hermes::vm::RuntimeConfig& def,
+    struct HermesRuntimeConfig* out) {
   const ::hermes::vm::GCConfig& gc = def.getGCConfig();
   out->enable_eval = def.getEnableEval();
   out->es6_proxy = def.getES6Proxy();
@@ -791,11 +804,96 @@ void hermes__RuntimeConfig__Default(struct HermesRuntimeConfig* out) {
   out->randomize_memory_layout = def.getRandomizeMemoryLayout();
   out->idle_time_gc =
       (def.getVMExperimentFlags() & ::hermes::vm::experiments::IdleTimeGC) != 0;
+  out->async_break_check_in_eval = def.getAsyncBreakCheckInEval();
+  out->optimized_eval = def.getOptimizedEval();
+  out->verify_eval_ir = def.getVerifyEvalIR();
+  out->native_stack_gap = def.getNativeStackGap();
+  out->enable_sample_profiling = def.getEnableSampleProfiling();
+  out->track_io = def.getTrackIO();
+  out->vm_experiment_flags = def.getVMExperimentFlags() &
+      ~static_cast<uint32_t>(::hermes::vm::experiments::IdleTimeGC);
+  out->jit_max_recompiles = def.getJITMaxRecompiles();
+  out->jit_recompile_threshold = def.getJITRecompileThreshold();
+  switch (def.getCompilationMode()) {
+    case ::hermes::vm::SmartCompilation:
+      out->compilation_mode = HermesCompilationMode_Smart;
+      break;
+    case ::hermes::vm::ForceEagerCompilation:
+      out->compilation_mode = HermesCompilationMode_ForceEager;
+      break;
+    case ::hermes::vm::ForceLazyCompilation:
+      out->compilation_mode = HermesCompilationMode_ForceLazy;
+      break;
+  }
+  out->test262 = def.getTest262();
   out->gc_init_heap_size = gc.getInitHeapSize();
   out->gc_max_heap_size = gc.getMaxHeapSize();
   out->gc_name = nullptr;
   out->gc_name_len = 0;
   out->gc_should_record_stats = gc.getShouldRecordStats();
+  out->gc_occupancy_target = gc.getOccupancyTarget();
+  switch (gc.getShouldReleaseUnused()) {
+    case ::hermes::vm::kReleaseUnusedNone:
+      out->gc_should_release_unused = HermesReleaseUnused_None;
+      break;
+    case ::hermes::vm::kReleaseUnusedOld:
+      out->gc_should_release_unused = HermesReleaseUnused_Old;
+      break;
+    case ::hermes::vm::kReleaseUnusedYoungOnFull:
+      out->gc_should_release_unused = HermesReleaseUnused_YoungOnFull;
+      break;
+    case ::hermes::vm::kReleaseUnusedYoungAlways:
+      out->gc_should_release_unused = HermesReleaseUnused_YoungAlways;
+      break;
+  }
+  out->gc_alloc_in_young = gc.getAllocInYoung();
+  out->gc_revert_to_yg_at_tti = gc.getRevertToYGAtTTI();
+  out->gc_overwrite_dead_yg_objects = gc.getOverwriteDeadYGObjects();
+  out->gc_tripwire_limit = gc.getTripwireConfig().getLimit();
+  out->gc_tripwire_callback = nullptr;
+  out->gc_tripwire_user_data = nullptr;
+  out->gc_tripwire_finalizer = nullptr;
+}
+
+void hermes__RuntimeConfig__Default(struct HermesRuntimeConfig* out) {
+  fill_config(::hermes::vm::RuntimeConfig(), out);
+}
+
+void hermes__RuntimeConfig__Hardened(struct HermesRuntimeConfig* out) {
+  fill_config(facebook::hermes::hardenedHermesRuntimeConfig(), out);
+}
+
+// Owns the embedder's tripwire state. The engine keeps copies of the
+// std::function that holds it, so it is finalized when the last of them goes
+// away: with the runtime, or at once if the runtime could not be created.
+struct TripwireHolder {
+  HermesGCTripwireCallback callback;
+  void* user_data;
+  HermesGCTripwireFinalizer finalizer;
+
+  TripwireHolder(
+      HermesGCTripwireCallback callback,
+      void* user_data,
+      HermesGCTripwireFinalizer finalizer)
+      : callback(callback), user_data(user_data), finalizer(finalizer) {}
+  TripwireHolder(const TripwireHolder&) = delete;
+  TripwireHolder& operator=(const TripwireHolder&) = delete;
+
+  ~TripwireHolder() {
+    if (finalizer) finalizer(user_data);
+  }
+};
+
+int hermes__GCTripwireContext__CreateSnapshotToFile(
+    HermesGCTripwireContext* ctx,
+    const char* path,
+    size_t path_len) {
+  try {
+    auto* c = reinterpret_cast<::hermes::vm::GCTripwireContext*>(ctx);
+    return c->createSnapshotToFile(std::string(path, path_len)).value();
+  } catch (...) {
+    return EIO;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -819,6 +917,24 @@ HermesRt* hermes__Runtime__New(void) {
 }
 
 HermesRt* hermes__Runtime__NewWithConfig(const HermesRuntimeConfig* cfg) {
+  // Take ownership of the tripwire state first, so it is finalized on every
+  // path out of this function.
+  std::shared_ptr<TripwireHolder> tripwire;
+  try {
+    if (cfg->gc_tripwire_callback) {
+      tripwire = std::make_shared<TripwireHolder>(
+          cfg->gc_tripwire_callback,
+          cfg->gc_tripwire_user_data,
+          cfg->gc_tripwire_finalizer);
+    } else if (cfg->gc_tripwire_finalizer) {
+      cfg->gc_tripwire_finalizer(cfg->gc_tripwire_user_data);
+    }
+  } catch (...) {
+    if (cfg->gc_tripwire_finalizer) {
+      cfg->gc_tripwire_finalizer(cfg->gc_tripwire_user_data);
+    }
+    return nullptr;
+  }
   try {
     ::hermes::vm::GCConfig::Builder gcb;
     if (cfg->gc_init_heap_size) gcb.withInitHeapSize(cfg->gc_init_heap_size);
@@ -827,6 +943,55 @@ HermesRt* hermes__Runtime__NewWithConfig(const HermesRuntimeConfig* cfg) {
       gcb.withName(std::string(cfg->gc_name, cfg->gc_name_len));
     }
     gcb.withShouldRecordStats(cfg->gc_should_record_stats);
+    gcb.withOccupancyTarget(cfg->gc_occupancy_target);
+    switch (cfg->gc_should_release_unused) {
+      case HermesReleaseUnused_None:
+        gcb.withShouldReleaseUnused(::hermes::vm::kReleaseUnusedNone);
+        break;
+      case HermesReleaseUnused_Old:
+        gcb.withShouldReleaseUnused(::hermes::vm::kReleaseUnusedOld);
+        break;
+      case HermesReleaseUnused_YoungOnFull:
+        gcb.withShouldReleaseUnused(::hermes::vm::kReleaseUnusedYoungOnFull);
+        break;
+      case HermesReleaseUnused_YoungAlways:
+        gcb.withShouldReleaseUnused(::hermes::vm::kReleaseUnusedYoungAlways);
+        break;
+      default:
+        throw std::invalid_argument("invalid gc_should_release_unused");
+    }
+    gcb.withAllocInYoung(cfg->gc_alloc_in_young);
+    gcb.withRevertToYGAtTTI(cfg->gc_revert_to_yg_at_tti);
+    gcb.withOverwriteDeadYGObjects(cfg->gc_overwrite_dead_yg_objects);
+    if (tripwire) {
+      gcb.withTripwireConfig(
+          ::hermes::vm::GCTripwireConfig::Builder()
+              .withLimit(cfg->gc_tripwire_limit)
+              .withCallback(
+                  [tripwire](::hermes::vm::GCTripwireContext& ctx) {
+                    tripwire->callback(
+                        reinterpret_cast<HermesGCTripwireContext*>(&ctx),
+                        tripwire->user_data);
+                  })
+              .build());
+      // The engine's copies of the callback now keep the state alive.
+      tripwire.reset();
+    }
+
+    ::hermes::vm::CompilationMode compilation_mode;
+    switch (cfg->compilation_mode) {
+      case HermesCompilationMode_Smart:
+        compilation_mode = ::hermes::vm::SmartCompilation;
+        break;
+      case HermesCompilationMode_ForceEager:
+        compilation_mode = ::hermes::vm::ForceEagerCompilation;
+        break;
+      case HermesCompilationMode_ForceLazy:
+        compilation_mode = ::hermes::vm::ForceLazyCompilation;
+        break;
+      default:
+        throw std::invalid_argument("invalid compilation_mode");
+    }
 
     auto builder =
         ::hermes::vm::RuntimeConfig::Builder()
@@ -848,8 +1013,19 @@ HermesRt* hermes__Runtime__NewWithConfig(const HermesRuntimeConfig* cfg) {
             .withEnableAsyncGenerators(cfg->enable_async_generators)
             .withBytecodeWarmupPercent(cfg->bytecode_warmup_percent)
             .withRandomizeMemoryLayout(cfg->randomize_memory_layout)
+            .withAsyncBreakCheckInEval(cfg->async_break_check_in_eval)
+            .withOptimizedEval(cfg->optimized_eval)
+            .withVerifyEvalIR(cfg->verify_eval_ir)
+            .withNativeStackGap(cfg->native_stack_gap)
+            .withEnableSampleProfiling(cfg->enable_sample_profiling)
+            .withTrackIO(cfg->track_io)
             .withVMExperimentFlags(
-                cfg->idle_time_gc ? ::hermes::vm::experiments::IdleTimeGC : 0)
+                cfg->vm_experiment_flags |
+                (cfg->idle_time_gc ? ::hermes::vm::experiments::IdleTimeGC : 0))
+            .withJITMaxRecompiles(cfg->jit_max_recompiles)
+            .withJITRecompileThreshold(cfg->jit_recompile_threshold)
+            .withCompilationMode(compilation_mode)
+            .withTest262(cfg->test262)
             .withGCConfig(gcb.build());
 
     return finish_new_runtime(
@@ -2317,6 +2493,17 @@ bool hermes__DumpSampledTraceToFile(const char* filename) {
   }
 }
 
+char* hermes__DumpSampledTraceAlloc(size_t* out_len) {
+  // Hermes throws std::logic_error when it was built without the profiler.
+  try {
+    std::ostringstream os;
+    getRootAPI()->dumpSampledTraceToStream(os);
+    return alloc_string(os.str(), out_len);
+  } catch (...) {
+    return nullptr;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Fatal handler
 // ---------------------------------------------------------------------------
@@ -2379,6 +2566,16 @@ void hermes__Runtime__UnregisterForProfiling(HermesRt* hrt) {
   HERMES_TRY
   getIHermes(hrt)->unregisterForProfiling();
   HERMES_CATCH_VOID(hrt)
+}
+
+char* hermes__Runtime__SampledTraceToDevToolsJSONAlloc(
+    HermesRt* hrt,
+    size_t* out_len) {
+  HERMES_TRY
+  std::ostringstream os;
+  getIHermes(hrt)->sampledTraceToStreamInDevToolsFormat(os);
+  return alloc_string(os.str(), out_len);
+  HERMES_CATCH_PTR(hrt)
 }
 
 // ---------------------------------------------------------------------------
@@ -2445,6 +2642,27 @@ uint64_t hermes__Value__GetUniqueID(
   jsi::Value v = c_to_jsi_value(rt(hrt), val);
   return getIHermes(hrt)->getUniqueID(v);
   HERMES_CATCH_ZERO(hrt)
+}
+
+void* hermes__Runtime__GetObjectForID(HermesRt* hrt, uint64_t id) {
+  HERMES_TRY
+  // Null unless the ID names a live JS object.
+  jsi::Value v = getIHermes(hrt)->getObjectForID(id);
+  if (!v.isObject()) return nullptr;
+  return steal_pointer(std::move(v).getObject(rt(hrt)));
+  HERMES_CATCH_PTR(hrt)
+}
+
+// ---------------------------------------------------------------------------
+// IO tracking
+// ---------------------------------------------------------------------------
+
+char* hermes__Runtime__GetIOTrackingInfoJSONAlloc(
+    HermesRt* hrt,
+    size_t* out_len) {
+  HERMES_TRY
+  return alloc_string(getIHermes(hrt)->getIOTrackingInfoJSON(), out_len);
+  HERMES_CATCH_PTR(hrt)
 }
 
 // ---------------------------------------------------------------------------
@@ -2727,6 +2945,21 @@ void hermes__Runtime__ClearEventLoopControl(HermesRt* hrt) {
       hrt->runtime.get());
   if (setter) setter->setEventLoopControl(nullptr);
   hrt->retired_event_loops.push_back(std::move(hrt->event_loop));
+}
+
+void* hermes__Runtime__GetEventLoopControl(
+    HermesRt* hrt,
+    HermesEventLoopControlFinalizer* out_finalizer) {
+  *out_finalizer = nullptr;
+  auto* setter = jsi::castInterface<facebook::hermes::ISetEventLoopControl>(
+      hrt->runtime.get());
+  // Only a control installed through this binding has user data to return.
+  if (!setter || !hrt->event_loop ||
+      setter->getEventLoopControl() != hrt->event_loop.get()) {
+    return nullptr;
+  }
+  *out_finalizer = hrt->event_loop->finalizer();
+  return hrt->event_loop->userData();
 }
 
 bool hermes__Task__Run(HermesRt* hrt, HermesTask* task) {
