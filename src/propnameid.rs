@@ -3,7 +3,7 @@ use std::ffi::c_void;
 use libhermes_sys::*;
 
 use crate::error::Result;
-use crate::string::{ensure_ascii, read_utf8};
+use crate::string::{LossyDecoder, StringData, ensure_ascii, read_utf8, read_utf16, visit_data};
 use crate::{JsString, Runtime, Symbol, expect_handle, handle_result};
 
 /// A JavaScript property name identifier.
@@ -60,11 +60,70 @@ impl<'rt> PropNameId<'rt> {
         self.rt
     }
 
+    /// Create a second handle to the same property name.
+    ///
+    /// The copy is independent of `self`: either can be dropped or consumed
+    /// with [`into_raw`](Self::into_raw) without affecting the other. This
+    /// avoids rebuilding a name from its string when the same name has to be
+    /// handed to several consumers that take it by value.
+    pub fn duplicate(&self) -> PropNameId<'rt> {
+        let pv = unsafe { hermes__PropNameID__Clone(self.rt.raw, self.pv) };
+        PropNameId {
+            pv: expect_handle(self.rt, pv, "PropNameId::duplicate"),
+            rt: self.rt,
+        }
+    }
+
     /// Get the UTF-8 string representation.
     pub fn to_rust_string(&self) -> Result<String> {
         read_utf8(self.rt.raw, "property name conversion", |len| unsafe {
             hermes__PropNameID__ToUtf8Alloc(self.rt.raw, self.pv, len)
         })
+    }
+
+    /// Create a property name from UTF-16 code units. Unpaired surrogates are
+    /// kept as they are.
+    pub fn from_utf16(rt: &'rt Runtime, units: &[u16]) -> Self {
+        let pv = unsafe { hermes__PropNameID__ForUtf16(rt.raw, units.as_ptr(), units.len()) };
+        PropNameId {
+            pv: expect_handle(rt, pv, "PropNameId::from_utf16"),
+            rt,
+        }
+    }
+
+    /// Get the name as a Rust `String`, replacing each unpaired surrogate
+    /// with U+FFFD, like [`String::from_utf16_lossy`].
+    pub fn to_rust_string_lossy(&self) -> Result<String> {
+        let mut decoder = LossyDecoder::default();
+        // SAFETY: the closure only appends to a Rust string.
+        unsafe { self.with_data(|chunk| decoder.push(chunk)) }?;
+        Ok(decoder.finish())
+    }
+
+    /// Copy the name out as UTF-16 code units, exactly as JS sees them.
+    /// Unpaired surrogates are kept.
+    pub fn to_utf16(&self) -> Result<Vec<u16>> {
+        read_utf16(self.rt.raw, "property name conversion", |len| unsafe {
+            hermes__PropNameID__ToUtf16Alloc(self.rt.raw, self.pv, len)
+        })
+    }
+
+    /// Visit the name's characters in place, without copying or transcoding
+    /// them. Works like [`JsString::with_data`], including what happens when
+    /// `f` panics.
+    ///
+    /// # Safety
+    /// `f` must not use the runtime in any way while it runs, see
+    /// [`JsString::with_data`].
+    pub unsafe fn with_data<F>(&self, f: F) -> Result<()>
+    where
+        F: FnMut(StringData<'_>),
+    {
+        unsafe {
+            visit_data(self.rt.raw, "property name data access", f, |cb, ctx| {
+                hermes__PropNameID__GetData(self.rt.raw, self.pv, cb, ctx)
+            })
+        }
     }
 
     /// Check if two property names are equal.

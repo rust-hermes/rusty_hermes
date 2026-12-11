@@ -86,11 +86,31 @@ typedef void (*HermesHostObjectFinalizer)(void* user_data);
 // NativeState finalizer.
 typedef void (*HermesNativeStateFinalizer)(void* data);
 
+// Receives one run of a string's characters from hermes__String__GetData or
+// hermes__PropNameID__GetData. When `ascii` is true `data` points to `num`
+// 7-bit characters (one byte each), otherwise to `num` UTF-16 code units. The
+// pointer is only valid during the call, and the callback must not use the
+// runtime or let anything unwind out of it.
+typedef void (*HermesStringDataCallback)(
+    void* ctx,
+    bool ascii,
+    const void* data,
+    size_t num);
+
 // Opaque PreparedJavaScript handle.
 typedef struct HermesPreparedJs HermesPreparedJs;
 
 // Opaque handle to a jsi::MutableBuffer shared with an ArrayBuffer.
 typedef struct HermesMutableBuffer HermesMutableBuffer;
+
+// Called when the engine lets go of the memory given to
+// hermes__ArrayBuffer__NewExternal. The binding owns user_data from the
+// moment NewExternal is called: on failure the finalizer has already run by
+// the time NULL is returned. It runs exactly once, on whichever thread drops
+// the last reference: the garbage collector's (which may be a background
+// thread), the one destroying the runtime, or the one deleting the last
+// HermesMutableBuffer.
+typedef void (*HermesExternalBufferFinalizer)(void* user_data);
 
 // Opaque handle to a task scheduled by the runtime via the event loop control.
 typedef struct HermesTask HermesTask;
@@ -115,6 +135,40 @@ typedef void (*HermesHeapInfoCallback)(
     int64_t value,
     void* user_data);
 
+// Output sink for the instrumentation calls that write to a std::ostream.
+// Invoked zero or more times with consecutive chunks of the output. Returns
+// false to report a failure: the callback is not invoked again and the call
+// it was passed to fails.
+typedef bool (*HermesWriteCallback)(
+    const char* data,
+    size_t len,
+    void* user_data);
+
+// One entry of a heap object tracking update (jsi HeapStatsUpdate): the
+// index of a fragment (all objects allocated within one time slice), the
+// number of objects in it and the number of bytes they use.
+struct HermesHeapStatsUpdate {
+  uint64_t fragment_index;
+  uint64_t num_objects;
+  uint64_t num_bytes;
+};
+
+// Heap object tracking callback: invoked on the runtime's thread, while the
+// engine is in the middle of an allocation, so it must not call back into
+// the runtime. `stats` is borrowed for the duration of the call. Returns
+// false to report a failure: the callback is not invoked again and
+// hermes__Runtime__StopTrackingHeapObjectStackTraces fails.
+typedef bool (*HermesHeapFragmentCallback)(
+    uint64_t last_seen_object_id,
+    uint64_t timestamp_us,
+    const struct HermesHeapStatsUpdate* stats,
+    size_t stats_len,
+    void* user_data);
+
+// Same ownership rule as HermesHostFunctionFinalizer: runs exactly once, when
+// tracking stops, when the runtime is destroyed, or when starting fails.
+typedef void (*HermesHeapFragmentFinalizer)(void* user_data);
+
 // Standard JS error types, for hermes__Runtime__CreateError.
 enum HermesErrorKind {
   HermesErrorKind_Error = 0,
@@ -129,6 +183,34 @@ enum HermesErrorKind {
 // ---------------------------------------------------------------------------
 // Runtime configuration
 // ---------------------------------------------------------------------------
+
+// Lazy/eager compilation of source (mirror hermes::vm::CompilationMode).
+enum HermesCompilationMode {
+  HermesCompilationMode_Smart = 0,
+  HermesCompilationMode_ForceEager = 1,
+  HermesCompilationMode_ForceLazy = 2,
+};
+
+// How aggressively to return unused memory to the OS (mirror
+// hermes::vm::ReleaseUnused).
+enum HermesReleaseUnused {
+  HermesReleaseUnused_None = 0,
+  HermesReleaseUnused_Old = 1,
+  HermesReleaseUnused_YoungOnFull = 2,
+  HermesReleaseUnused_YoungAlways = 3,
+};
+
+// Opaque handle to the hermes::vm::GCTripwireContext passed to a tripwire
+// callback. Valid only for the duration of that call.
+typedef struct HermesGCTripwireContext HermesGCTripwireContext;
+
+// GC tripwire callback. Runs on the runtime's thread in the middle of a
+// collection, at most once per runtime: it must not call into the runtime
+// and must not unwind.
+typedef void (*HermesGCTripwireCallback)(
+    HermesGCTripwireContext* ctx,
+    void* user_data);
+typedef void (*HermesGCTripwireFinalizer)(void* user_data);
 
 struct HermesRuntimeConfig {
   bool enable_eval;
@@ -147,16 +229,54 @@ struct HermesRuntimeConfig {
   unsigned bytecode_warmup_percent;
   bool randomize_memory_layout;
   bool idle_time_gc;
+  bool async_break_check_in_eval;
+  bool optimized_eval;
+  bool verify_eval_ir;
+  unsigned native_stack_gap;
+  bool enable_sample_profiling;
+  bool track_io;
+  // hermes::vm::experiments bits. idle_time_gc is OR-ed in on top.
+  uint32_t vm_experiment_flags;
+  unsigned jit_max_recompiles;
+  unsigned jit_recompile_threshold;
+  int compilation_mode; // enum HermesCompilationMode
+  bool test262;
   // GC configuration. A size of 0 means "Hermes default".
   size_t gc_init_heap_size;
   size_t gc_max_heap_size;
   const char* gc_name; // may be NULL; borrowed for the duration of the call
   size_t gc_name_len;
   bool gc_should_record_stats;
+  double gc_occupancy_target;
+  int gc_should_release_unused; // enum HermesReleaseUnused
+  bool gc_alloc_in_young;
+  bool gc_revert_to_yg_at_tti;
+  bool gc_overwrite_dead_yg_objects;
+  // GC tripwire: `gc_tripwire_callback` is called once, after a collection
+  // that leaves at least `gc_tripwire_limit` bytes live. A NULL callback
+  // means no tripwire. hermes__Runtime__NewWithConfig takes ownership of
+  // `gc_tripwire_user_data` whether or not it succeeds, and calls
+  // `gc_tripwire_finalizer` (if any) on it once the runtime is gone.
+  size_t gc_tripwire_limit;
+  HermesGCTripwireCallback gc_tripwire_callback;
+  void* gc_tripwire_user_data;
+  HermesGCTripwireFinalizer gc_tripwire_finalizer;
 };
 
 // Fill `out` with the engine's default configuration.
 void hermes__RuntimeConfig__Default(struct HermesRuntimeConfig* out);
+
+// Fill `out` with hardenedHermesRuntimeConfig(), Hermes's starting point for
+// running untrusted JavaScript.
+void hermes__RuntimeConfig__Hardened(struct HermesRuntimeConfig* out);
+
+// Write a heap snapshot to `path` from inside a tripwire callback. Returns 0
+// on success and an errno value otherwise (ENOSYS when the engine was built
+// without memory instrumentation).
+int hermes__GCTripwireContext__CreateSnapshotToFile(
+    HermesGCTripwireContext* ctx,
+    const char* path,
+    size_t path_len);
 
 // Fatal handler callback signature.
 typedef void (*HermesFatalHandler)(const char* msg, size_t len);
@@ -186,8 +306,39 @@ HermesRuntimeAlive* hermes__RuntimeAlive__Clone(const HermesRuntimeAlive* handle
 bool hermes__RuntimeAlive__IsAlive(const HermesRuntimeAlive* handle);
 void hermes__RuntimeAlive__Delete(HermesRuntimeAlive* handle);
 
+// Runtime data: host-owned pointers kept by the runtime under a UUID
+// (jsi::Runtime::setRuntimeDataImpl). `hi` and `lo` are the upper and lower
+// 64 bits of the UUID. The nil UUID and ffffffff-ffff-ffff-ffff-0fffffffffff
+// are reserved by the engine's map and rejected.
+//
+// Releases the data when its entry is overwritten or the runtime is deleted.
+typedef void (*HermesRuntimeDataDeleter)(void* data);
+// Store `data` under the key, replacing any entry already there. The new
+// entry is in place before the old one's deleter runs, so that deleter may
+// read or set runtime data. Always takes ownership of `data`: on failure
+// (returns false with a pending error) `deleter` has already run. While the
+// runtime is being deleted nothing is stored and `deleter` runs at once.
+bool hermes__Runtime__SetData(
+    HermesRt* rt,
+    uint64_t hi,
+    uint64_t lo,
+    void* data,
+    HermesRuntimeDataDeleter deleter);
+// Returns the data pointer, or NULL if nothing is stored under the key.
+void* hermes__Runtime__GetData(HermesRt* rt, uint64_t hi, uint64_t lo);
+// Returns the data pointer only if it was stored with exactly
+// `expected_deleter`.
+void* hermes__Runtime__GetDataIf(
+    HermesRt* rt,
+    uint64_t hi,
+    uint64_t lo,
+    HermesRuntimeDataDeleter expected_deleter);
+
 // Exception state
 bool hermes__Runtime__HasPendingError(const HermesRt* rt);
+// True if the pending error carries a thrown JS value (a JS exception), false
+// if there is none or it is a native failure with only a message.
+bool hermes__Runtime__HasPendingErrorValue(const HermesRt* rt);
 // Returns the pending thrown JS value (owned), or undefined if none.
 struct HermesValue hermes__Runtime__GetAndClearError(HermesRt* rt);
 // Returns the pending message (allocated, free with hermes__Free), or NULL.
@@ -288,6 +439,27 @@ char* hermes__String__ToUtf8Alloc(
     const void* str,
     size_t* out_len);
 
+// Unpaired surrogates are kept as they are.
+void* hermes__String__CreateFromUtf16(
+    HermesRt* rt,
+    const uint16_t* utf16,
+    size_t len);
+
+// Returns an allocated buffer of UTF-16 code units (free with hermes__Free)
+// and writes its length in code units, or NULL on failure.
+uint16_t* hermes__String__ToUtf16Alloc(
+    HermesRt* rt,
+    const void* str,
+    size_t* out_len);
+
+// Calls `cb` with the string's characters without copying them, possibly in
+// several runs. Returns false on failure.
+bool hermes__String__GetData(
+    HermesRt* rt,
+    const void* str,
+    HermesStringDataCallback cb,
+    void* ctx);
+
 bool hermes__String__StrictEquals(
     HermesRt* rt,
     const void* a,
@@ -306,11 +478,31 @@ void* hermes__PropNameID__ForUtf8(
     size_t len);
 void* hermes__PropNameID__ForString(HermesRt* rt, const void* str);
 void* hermes__PropNameID__ForSymbol(HermesRt* rt, const void* sym);
+// Returns a new owned PropNameID naming the same property as the borrowed
+// `pni`. Release it with hermes__PropNameID__Release.
+void* hermes__PropNameID__Clone(HermesRt* rt, const void* pni);
 
 char* hermes__PropNameID__ToUtf8Alloc(
     HermesRt* rt,
     const void* pni,
     size_t* out_len);
+
+// UTF-16 twins of the String functions above.
+void* hermes__PropNameID__ForUtf16(
+    HermesRt* rt,
+    const uint16_t* utf16,
+    size_t len);
+
+uint16_t* hermes__PropNameID__ToUtf16Alloc(
+    HermesRt* rt,
+    const void* pni,
+    size_t* out_len);
+
+bool hermes__PropNameID__GetData(
+    HermesRt* rt,
+    const void* pni,
+    HermesStringDataCallback cb,
+    void* ctx);
 
 bool hermes__PropNameID__Equals(
     HermesRt* rt,
@@ -495,6 +687,16 @@ void hermes__Array__Release(void* pv);
 // ---------------------------------------------------------------------------
 
 void* hermes__ArrayBuffer__New(HermesRt* rt, size_t size);
+// Wraps `len` bytes at `data` without copying them. The memory must stay
+// valid until `finalizer` (which may be NULL) is called with `user_data`.
+// `data` may be NULL only if `len` is 0. Returns NULL on failure, with the
+// finalizer already run.
+void* hermes__ArrayBuffer__NewExternal(
+    HermesRt* rt,
+    uint8_t* data,
+    size_t len,
+    HermesExternalBufferFinalizer finalizer,
+    void* user_data);
 size_t hermes__ArrayBuffer__Size(HermesRt* rt, const void* buf);
 uint8_t* hermes__ArrayBuffer__Data(HermesRt* rt, const void* buf);
 // ArrayBuffer is an Object; release with hermes__Object__Release.
@@ -525,6 +727,17 @@ void* hermes__Function__CreateFromHostFunction(
     HermesHostFunctionFinalizer finalizer);
 
 bool hermes__Function__IsHostFunction(HermesRt* rt, const void* func);
+// Returns the user_data pointer, or NULL if `func` is not a host function
+// created by hermes__Function__CreateFromHostFunction (or its user_data is
+// NULL). The pointer stays valid for as long as the function object is alive.
+void* hermes__Function__GetHostFunctionData(HermesRt* rt, const void* func);
+// Returns the user_data pointer only if `func` is a host function created
+// by hermes__Function__CreateFromHostFunction with `expected_callback`.
+// Lets a safe wrapper recognise its own host functions without guessing.
+void* hermes__Function__GetHostFunctionDataIf(
+    HermesRt* rt,
+    const void* func,
+    HermesHostFunctionCallback expected_callback);
 
 void hermes__Function__Release(void* pv);
 
@@ -590,6 +803,14 @@ bool hermes__IsHermesBytecode(const uint8_t* data, size_t len);
 uint32_t hermes__GetBytecodeVersion(void);
 void hermes__PrefetchHermesBytecode(const uint8_t* data, size_t len);
 bool hermes__HermesBytecodeSanityCheck(const uint8_t* data, size_t len);
+// Like hermes__HermesBytecodeSanityCheck, but also reports why the check
+// failed. *out_msg is set to a NUL-terminated message (allocated, free with
+// hermes__Free) when the check fails, and to NULL when it passes or when the
+// message could not be allocated.
+bool hermes__HermesBytecodeSanityCheckMsg(
+    const uint8_t* data,
+    size_t len,
+    char** out_msg);
 
 // Execution time limit
 void hermes__Runtime__WatchTimeLimit(HermesRt* rt, uint32_t timeout_ms);
@@ -604,9 +825,18 @@ void hermes__InterruptHandle__Delete(HermesInterruptHandle* handle);
 // Sampling profiler
 // Returns false if the engine was built without the profiler.
 bool hermes__EnableSamplingProfiler(void);
+// Like hermes__EnableSamplingProfiler, but samples at a mean of
+// `mean_hz_freq` Hz instead of the default 100. The rate must be finite and
+// positive; Hermes does not validate it. Ignored while the profiler is
+// already enabled.
+bool hermes__EnableSamplingProfilerHz(double mean_hz_freq);
 void hermes__DisableSamplingProfiler(void);
 // Returns false if the trace could not be written.
 bool hermes__DumpSampledTraceToFile(const char* filename);
+// Returns the sampled trace of every registered runtime as an allocated
+// string (free with hermes__Free), or NULL on failure, as in an engine built
+// without the profiler.
+char* hermes__DumpSampledTraceAlloc(size_t* out_len);
 
 // Fatal handler
 void hermes__SetFatalHandler(HermesFatalHandler handler);
@@ -625,6 +855,12 @@ void hermes__DisableCodeCoverageProfiler(void);
 // Per-runtime profiling
 void hermes__Runtime__RegisterForProfiling(HermesRt* rt);
 void hermes__Runtime__UnregisterForProfiling(HermesRt* rt);
+// Returns this runtime's sampled trace in the format of DevTools'
+// Profiler.stop as an allocated string (free with hermes__Free), or NULL on
+// failure, as when the runtime is not registered for profiling.
+char* hermes__Runtime__SampledTraceToDevToolsJSONAlloc(
+    HermesRt* rt,
+    size_t* out_len);
 
 // Load bytecode segment
 bool hermes__Runtime__LoadSegment(
@@ -642,6 +878,16 @@ uint64_t hermes__PropNameID__GetUniqueID(HermesRt* rt, const void* pni);
 uint64_t hermes__Value__GetUniqueID(
     HermesRt* rt,
     const struct HermesValue* val);
+// Inverse of GetUniqueID. Returns an Object PointerValue, or NULL if `id`
+// does not name a live object (strings, symbols and so on do not count), or
+// on failure.
+void* hermes__Runtime__GetObjectForID(HermesRt* rt, uint64_t id);
+
+// Bytecode page-access tracking info as an allocated JSON string (free with
+// hermes__Free), or NULL on failure. See HermesRuntimeConfig.track_io.
+char* hermes__Runtime__GetIOTrackingInfoJSONAlloc(
+    HermesRt* rt,
+    size_t* out_len);
 
 // Reset timezone cache
 void hermes__Runtime__ResetTimezoneCache(HermesRt* rt);
@@ -661,7 +907,66 @@ bool hermes__Runtime__GetHeapInfo(
     HermesHeapInfoCallback cb,
     void* user_data);
 
+// `capture_numeric_value` is jsi HeapSnapshotOptions::captureNumericValue.
 bool hermes__Runtime__CreateSnapshotToFile(
+    HermesRt* rt,
+    const char* path,
+    size_t path_len,
+    bool capture_numeric_value);
+
+// The statistics recorded when the runtime was configured with
+// gc_should_record_stats, allocated (free with hermes__Free); empty when it
+// was not. NULL on failure.
+char* hermes__Runtime__GetRecordedGCStatsAlloc(HermesRt* rt, size_t* out_len);
+
+// Like hermes__Runtime__CreateSnapshotToFile, streaming the snapshot to `cb`.
+bool hermes__Runtime__CreateSnapshotToStream(
+    HermesRt* rt,
+    bool capture_numeric_value,
+    HermesWriteCallback cb,
+    void* user_data);
+
+// Heap sampling. Stopping writes the profile (JSON) to `cb`. Starting fails
+// while sampling or heap object tracking is active; stopping fails unless
+// sampling is active.
+bool hermes__Runtime__StartHeapSampling(HermesRt* rt, size_t sampling_interval);
+bool hermes__Runtime__StopHeapSampling(
+    HermesRt* rt,
+    HermesWriteCallback cb,
+    void* user_data);
+
+// Heap object stack-trace tracking. `cb` may be NULL. The binding owns
+// `user_data` from the moment Start is called and runs `finalizer` (may be
+// NULL) exactly once. Starting fails while tracking or heap sampling is
+// active; stopping fails unless tracking is active, or if `cb` reported a
+// failure (tracking is stopped regardless).
+bool hermes__Runtime__StartTrackingHeapObjectStackTraces(
+    HermesRt* rt,
+    HermesHeapFragmentCallback cb,
+    void* user_data,
+    HermesHeapFragmentFinalizer finalizer);
+bool hermes__Runtime__StopTrackingHeapObjectStackTraces(HermesRt* rt);
+
+// The name of the bridge traffic trace file, allocated (free with
+// hermes__Free), or NULL on failure. A plain Hermes runtime always fails.
+char* hermes__Runtime__FlushAndDisableBridgeTrafficTraceAlloc(
+    HermesRt* rt,
+    size_t* out_len);
+
+// Fails unless Hermes was built with HERMESVM_PROFILER_BB.
+bool hermes__Runtime__WriteBasicBlockProfileTraceToFile(
+    HermesRt* rt,
+    const char* path,
+    size_t path_len);
+
+// Fails unless Hermes was built with HERMESVM_PROFILER_OPCODE.
+bool hermes__Runtime__DumpOpcodeStats(
+    HermesRt* rt,
+    HermesWriteCallback cb,
+    void* user_data);
+
+// Always fails: Hermes no longer has an external profiler.
+bool hermes__Runtime__DumpProfilerSymbolsToFile(
     HermesRt* rt,
     const char* path,
     size_t path_len);
@@ -747,6 +1052,13 @@ bool hermes__Runtime__SetEventLoopControl(
 
 // Remove (and finalize) the event loop control, if any.
 void hermes__Runtime__ClearEventLoopControl(HermesRt* rt);
+
+// Returns the user data of the event loop control the runtime currently
+// uses, and writes the finalizer it was installed with, so the caller can
+// tell whose control it is. Returns NULL (and writes NULL) if there is none.
+void* hermes__Runtime__GetEventLoopControl(
+    HermesRt* rt,
+    HermesEventLoopControlFinalizer* out_finalizer);
 
 // Run a scheduled task on the runtime that scheduled it. Fails (with a
 // pending error) if the task belongs to another or a destroyed runtime, or

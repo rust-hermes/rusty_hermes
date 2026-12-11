@@ -877,6 +877,81 @@ fn promises_resolve_after_drain() {
     assert_eq!(rt.eval("out").unwrap().to_rust_string().unwrap(), "got 7");
 }
 
+#[test]
+fn drain_microtasks_bounded_on_empty_queue() {
+    let rt = Runtime::new().unwrap();
+    assert!(rt.drain_microtasks_bounded(0).unwrap());
+    assert!(rt.drain_microtasks_bounded(1).unwrap());
+}
+
+#[test]
+fn drain_microtasks_bounded_hint_is_ignored_by_hermes() {
+    let rt = Runtime::new().unwrap();
+    // Three queued microtasks, plus one that queues another while draining.
+    rt.eval(
+        "var ran = 0;
+         for (var i = 0; i < 3; i++) Promise.resolve().then(() => { ran++ });
+         Promise.resolve().then(() => { ran++ }).then(() => { ran++ });",
+    )
+    .unwrap();
+    assert_eq!(rt.eval("ran").unwrap().as_number(), Some(0.0));
+
+    // Hermes does not implement the hint: a bound of one still runs the whole
+    // queue, including the microtask queued while draining, and reports it
+    // drained.
+    assert!(rt.drain_microtasks_bounded(1).unwrap());
+    assert_eq!(rt.eval("ran").unwrap().as_number(), Some(5.0));
+    assert!(rt.drain_microtasks_bounded(1).unwrap());
+    assert_eq!(rt.eval("ran").unwrap().as_number(), Some(5.0));
+}
+
+#[test]
+fn drain_microtasks_bounded_zero_still_drains() {
+    let rt = Runtime::new().unwrap();
+    rt.eval("var ran = 0; Promise.resolve().then(() => { ran++ });")
+        .unwrap();
+    assert!(rt.drain_microtasks_bounded(0).unwrap());
+    assert_eq!(rt.eval("ran").unwrap().as_number(), Some(1.0));
+}
+
+#[test]
+fn drain_microtasks_bounded_clamps_large_values() {
+    let rt = Runtime::new().unwrap();
+    // Values above i32::MAX must not wrap to a negative hint or fail.
+    for max in [i32::MAX as u32, i32::MAX as u32 + 1, u32::MAX] {
+        rt.eval("var ran = 0; Promise.resolve().then(() => { ran++ });")
+            .unwrap();
+        assert!(rt.drain_microtasks_bounded(max).unwrap(), "{max}");
+        assert_eq!(rt.eval("ran").unwrap().as_number(), Some(1.0), "{max}");
+    }
+}
+
+#[test]
+fn drain_microtasks_bounded_stops_on_throwing_microtask() {
+    let rt = Runtime::new().unwrap();
+    rt.eval("var ran = 0;").unwrap();
+    let throws: Function = rt
+        .eval("(function() { throw new Error('boom'); })")
+        .unwrap()
+        .into_function()
+        .unwrap();
+    let counts: Function = rt
+        .eval("(function() { ran++; })")
+        .unwrap()
+        .into_function()
+        .unwrap();
+    rt.queue_microtask(&throws).unwrap();
+    rt.queue_microtask(&counts).unwrap();
+
+    // The throwing microtask is discarded and the rest stay queued.
+    let err = rt.drain_microtasks_bounded(10).unwrap_err();
+    assert!(err.to_string().contains("boom"), "unexpected error: {err}");
+    assert_eq!(rt.eval("ran").unwrap().as_number(), Some(0.0));
+
+    assert!(rt.drain_microtasks_bounded(10).unwrap());
+    assert_eq!(rt.eval("ran").unwrap().as_number(), Some(1.0));
+}
+
 // =============================================================================
 // Hermes-specific
 // =============================================================================
@@ -923,6 +998,62 @@ fn bigint_get_int64() {
     let bi = BigInt::from_i64(&rt, -123);
     assert!(bi.is_i64());
     assert_eq!(bi.truncate_to_i64(), -123);
+}
+
+#[test]
+fn bigint_checked_conversions() {
+    let rt = Runtime::new().unwrap();
+    let big = |src: &str| rt.eval(src).unwrap().into_bigint().unwrap();
+    let assert_range_error = |err: rusty_hermes::Error, method: &str| match err {
+        rusty_hermes::Error::JsException { name, message, .. } => {
+            assert_eq!(name.as_deref(), Some("RangeError"));
+            assert!(message.contains(method), "unexpected message {message:?}");
+        }
+        other => panic!("unexpected {other:?}"),
+    };
+
+    let zero = big("0n");
+    assert_eq!(zero.as_i64().unwrap(), 0);
+    assert_eq!(zero.as_u64().unwrap(), 0);
+
+    let min = BigInt::from_i64(&rt, i64::MIN);
+    assert_eq!(min.as_i64().unwrap(), i64::MIN);
+    assert_range_error(min.as_u64().unwrap_err(), "as_u64");
+
+    let max = BigInt::from_i64(&rt, i64::MAX);
+    assert_eq!(max.as_i64().unwrap(), i64::MAX);
+    assert_eq!(max.as_u64().unwrap(), i64::MAX as u64);
+
+    // i64::MAX + 1 fits a u64 but not an i64.
+    let above_i64 = big("2n ** 63n");
+    assert_range_error(above_i64.as_i64().unwrap_err(), "as_i64");
+    assert_eq!(above_i64.as_u64().unwrap(), 1 << 63);
+
+    let below_i64 = big("-(2n ** 63n) - 1n");
+    assert_range_error(below_i64.as_i64().unwrap_err(), "as_i64");
+    assert_range_error(below_i64.as_u64().unwrap_err(), "as_u64");
+
+    let minus_one = BigInt::from_i64(&rt, -1);
+    assert_eq!(minus_one.as_i64().unwrap(), -1);
+    assert_range_error(minus_one.as_u64().unwrap_err(), "as_u64");
+
+    let u64_max = BigInt::from_u64(&rt, u64::MAX);
+    assert_eq!(u64_max.as_u64().unwrap(), u64::MAX);
+    assert_range_error(u64_max.as_i64().unwrap_err(), "as_i64");
+
+    let above_u64 = big("2n ** 64n");
+    assert_range_error(above_u64.as_i64().unwrap_err(), "as_i64");
+    assert_range_error(above_u64.as_u64().unwrap_err(), "as_u64");
+
+    for src in ["2n ** 200n", "-(2n ** 200n)"] {
+        let huge = big(src);
+        assert_range_error(huge.as_i64().unwrap_err(), "as_i64");
+        assert_range_error(huge.as_u64().unwrap_err(), "as_u64");
+    }
+
+    // The unchecked forms still truncate.
+    assert_eq!(above_u64.truncate_to_u64(), 0);
+    assert_eq!(u64_max.truncate_to_i64(), -1);
 }
 
 #[test]
@@ -1006,8 +1137,7 @@ fn heap_limit_turns_oom_into_an_error() {
         .eval("var a = []; for (;;) a.push(new Array(1024).fill(1))")
         .unwrap_err();
     assert!(
-        err.to_string()
-            .starts_with("JavaScript exception: Out of memory: "),
+        matches!(err, rusty_hermes::Error::Native(ref m) if m.starts_with("Out of memory: ")),
         "unexpected error: {err}"
     );
     // The runtime stays usable after the failed allocation.

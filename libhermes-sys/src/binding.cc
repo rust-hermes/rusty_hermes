@@ -21,13 +21,20 @@
 #include <jsi/instrumentation.h>
 #include <jsi/jsi.h>
 
+#include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
+#include <sstream>
+#include <ostream>
 #include <stdexcept>
+#include <streambuf>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <vector>
 
@@ -164,6 +171,7 @@ class RuntimeAccessor : public jsi::Runtime {
 // ---------------------------------------------------------------------------
 
 class CEventLoopControl;
+struct HeapFragmentTracker;
 
 // Shared between a HermesRt and its interrupt handles. The runtime pointer is
 // nulled under the mutex when the HermesRt is destroyed, so a handle can never
@@ -183,6 +191,10 @@ struct HermesRt {
   std::shared_ptr<InterruptState> interrupt =
       std::make_shared<InterruptState>();
 
+  // Set while the destructor runs. The engine releases runtime data by
+  // walking its map, which must not be read or changed from a deleter.
+  bool deleting = false;
+
   // Event loop control installed on the runtime, if any. Replaced controls
   // are retired rather than freed: the runtime may call into a control from
   // any thread, so they are only freed once the runtime is gone.
@@ -197,6 +209,13 @@ struct HermesRt {
 
   // The most recently drained thrown value, retained for inspection.
   jsi::Value* last_exception = nullptr;
+
+  // Heap instrumentation state. The engine does not tolerate stopping what
+  // was never started, starting twice, or sampling and tracking at once, so
+  // the binding keeps track. `heap_tracker` is non-null while heap object
+  // stack-trace tracking is active.
+  std::shared_ptr<HeapFragmentTracker> heap_tracker;
+  bool heap_sampling = false;
 
   bool hasPendingError() const {
     return pending_js_error != nullptr || pending_error_message != nullptr;
@@ -231,6 +250,21 @@ static char* dup_bytes(const char* s, size_t len) {
 static char* alloc_string(const std::string& s, size_t* out_len) {
   char* out = dup_bytes(s.data(), s.size());
   if (!out) throw std::bad_alloc();
+  *out_len = s.size();
+  return out;
+}
+
+// Copy `s` into a buffer of UTF-16 code units the caller frees with
+// hermes__Free and write its length in code units. Throws std::bad_alloc if
+// the allocation fails. The buffer comes from malloc, so it is aligned for
+// uint16_t, and it is never NULL, also for an empty string.
+static uint16_t* alloc_u16string(const std::u16string& s, size_t* out_len) {
+  static_assert(
+      sizeof(char16_t) == sizeof(uint16_t), "char16_t must be 16 bits wide");
+  size_t bytes = s.size() * sizeof(char16_t);
+  uint16_t* out = static_cast<uint16_t*>(malloc(bytes ? bytes : 1));
+  if (!out) throw std::bad_alloc();
+  memcpy(out, s.data(), bytes);
   *out_len = s.size();
   return out;
 }
@@ -518,6 +552,34 @@ class OwnedMutableBuffer : public jsi::MutableBuffer {
   uint8_t* data() override { return buf_.data(); }
 };
 
+// Memory owned by the embedder. The engine and every HermesMutableBuffer
+// share this object through a shared_ptr, so the finalizer runs once, when
+// the last of them lets go.
+class ExternalMutableBuffer : public jsi::MutableBuffer {
+  uint8_t* data_;
+  size_t size_;
+  HermesExternalBufferFinalizer finalizer_;
+  void* user_data_;
+
+ public:
+  ExternalMutableBuffer(
+      uint8_t* data,
+      size_t size,
+      HermesExternalBufferFinalizer finalizer,
+      void* user_data)
+      : data_(data),
+        size_(size),
+        finalizer_(finalizer),
+        user_data_(user_data) {}
+  ExternalMutableBuffer(const ExternalMutableBuffer&) = delete;
+  ExternalMutableBuffer& operator=(const ExternalMutableBuffer&) = delete;
+  ~ExternalMutableBuffer() override {
+    if (finalizer_) finalizer_(user_data_);
+  }
+  size_t size() const override { return size_; }
+  uint8_t* data() override { return data_; }
+};
+
 class CNativeState : public jsi::NativeState {
   void* data_;
   HermesNativeStateFinalizer finalizer_;
@@ -664,6 +726,14 @@ class CEventLoopControl final : public facebook::hermes::IEventLoopControl {
     if (finalizer_) finalizer_(user_data_);
   }
 
+  void* userData() const {
+    return user_data_;
+  }
+
+  HermesEventLoopControlFinalizer finalizer() const {
+    return finalizer_;
+  }
+
   void scheduleTask(const std::function<void()>& task) override {
     auto* t = new HermesTask{task, hrt_, hrt_->alive};
     t_in_schedule_callback = true;
@@ -692,7 +762,9 @@ HermesRt::~HermesRt() {
   clearError();
   delete last_exception;
   last_exception = nullptr;
-  // Destroy the runtime before the event loop control it points to.
+  // Destroy the runtime before the event loop control it points to. This is
+  // also when the runtime data deleters run.
+  deleting = true;
   runtime.reset();
   event_loop.reset();
   retired_event_loops.clear();
@@ -720,8 +792,11 @@ void hermes__Free(void* ptr) {
 // Runtime configuration
 // ---------------------------------------------------------------------------
 
-void hermes__RuntimeConfig__Default(struct HermesRuntimeConfig* out) {
-  ::hermes::vm::RuntimeConfig def;
+// Flatten an engine configuration into the C struct. The tripwire callback
+// cannot be represented and is left unset.
+static void fill_config(
+    const ::hermes::vm::RuntimeConfig& def,
+    struct HermesRuntimeConfig* out) {
   const ::hermes::vm::GCConfig& gc = def.getGCConfig();
   out->enable_eval = def.getEnableEval();
   out->es6_proxy = def.getES6Proxy();
@@ -741,11 +816,96 @@ void hermes__RuntimeConfig__Default(struct HermesRuntimeConfig* out) {
   out->randomize_memory_layout = def.getRandomizeMemoryLayout();
   out->idle_time_gc =
       (def.getVMExperimentFlags() & ::hermes::vm::experiments::IdleTimeGC) != 0;
+  out->async_break_check_in_eval = def.getAsyncBreakCheckInEval();
+  out->optimized_eval = def.getOptimizedEval();
+  out->verify_eval_ir = def.getVerifyEvalIR();
+  out->native_stack_gap = def.getNativeStackGap();
+  out->enable_sample_profiling = def.getEnableSampleProfiling();
+  out->track_io = def.getTrackIO();
+  out->vm_experiment_flags = def.getVMExperimentFlags() &
+      ~static_cast<uint32_t>(::hermes::vm::experiments::IdleTimeGC);
+  out->jit_max_recompiles = def.getJITMaxRecompiles();
+  out->jit_recompile_threshold = def.getJITRecompileThreshold();
+  switch (def.getCompilationMode()) {
+    case ::hermes::vm::SmartCompilation:
+      out->compilation_mode = HermesCompilationMode_Smart;
+      break;
+    case ::hermes::vm::ForceEagerCompilation:
+      out->compilation_mode = HermesCompilationMode_ForceEager;
+      break;
+    case ::hermes::vm::ForceLazyCompilation:
+      out->compilation_mode = HermesCompilationMode_ForceLazy;
+      break;
+  }
+  out->test262 = def.getTest262();
   out->gc_init_heap_size = gc.getInitHeapSize();
   out->gc_max_heap_size = gc.getMaxHeapSize();
   out->gc_name = nullptr;
   out->gc_name_len = 0;
   out->gc_should_record_stats = gc.getShouldRecordStats();
+  out->gc_occupancy_target = gc.getOccupancyTarget();
+  switch (gc.getShouldReleaseUnused()) {
+    case ::hermes::vm::kReleaseUnusedNone:
+      out->gc_should_release_unused = HermesReleaseUnused_None;
+      break;
+    case ::hermes::vm::kReleaseUnusedOld:
+      out->gc_should_release_unused = HermesReleaseUnused_Old;
+      break;
+    case ::hermes::vm::kReleaseUnusedYoungOnFull:
+      out->gc_should_release_unused = HermesReleaseUnused_YoungOnFull;
+      break;
+    case ::hermes::vm::kReleaseUnusedYoungAlways:
+      out->gc_should_release_unused = HermesReleaseUnused_YoungAlways;
+      break;
+  }
+  out->gc_alloc_in_young = gc.getAllocInYoung();
+  out->gc_revert_to_yg_at_tti = gc.getRevertToYGAtTTI();
+  out->gc_overwrite_dead_yg_objects = gc.getOverwriteDeadYGObjects();
+  out->gc_tripwire_limit = gc.getTripwireConfig().getLimit();
+  out->gc_tripwire_callback = nullptr;
+  out->gc_tripwire_user_data = nullptr;
+  out->gc_tripwire_finalizer = nullptr;
+}
+
+void hermes__RuntimeConfig__Default(struct HermesRuntimeConfig* out) {
+  fill_config(::hermes::vm::RuntimeConfig(), out);
+}
+
+void hermes__RuntimeConfig__Hardened(struct HermesRuntimeConfig* out) {
+  fill_config(facebook::hermes::hardenedHermesRuntimeConfig(), out);
+}
+
+// Owns the embedder's tripwire state. The engine keeps copies of the
+// std::function that holds it, so it is finalized when the last of them goes
+// away: with the runtime, or at once if the runtime could not be created.
+struct TripwireHolder {
+  HermesGCTripwireCallback callback;
+  void* user_data;
+  HermesGCTripwireFinalizer finalizer;
+
+  TripwireHolder(
+      HermesGCTripwireCallback callback,
+      void* user_data,
+      HermesGCTripwireFinalizer finalizer)
+      : callback(callback), user_data(user_data), finalizer(finalizer) {}
+  TripwireHolder(const TripwireHolder&) = delete;
+  TripwireHolder& operator=(const TripwireHolder&) = delete;
+
+  ~TripwireHolder() {
+    if (finalizer) finalizer(user_data);
+  }
+};
+
+int hermes__GCTripwireContext__CreateSnapshotToFile(
+    HermesGCTripwireContext* ctx,
+    const char* path,
+    size_t path_len) {
+  try {
+    auto* c = reinterpret_cast<::hermes::vm::GCTripwireContext*>(ctx);
+    return c->createSnapshotToFile(std::string(path, path_len)).value();
+  } catch (...) {
+    return EIO;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -769,6 +929,24 @@ HermesRt* hermes__Runtime__New(void) {
 }
 
 HermesRt* hermes__Runtime__NewWithConfig(const HermesRuntimeConfig* cfg) {
+  // Take ownership of the tripwire state first, so it is finalized on every
+  // path out of this function.
+  std::shared_ptr<TripwireHolder> tripwire;
+  try {
+    if (cfg->gc_tripwire_callback) {
+      tripwire = std::make_shared<TripwireHolder>(
+          cfg->gc_tripwire_callback,
+          cfg->gc_tripwire_user_data,
+          cfg->gc_tripwire_finalizer);
+    } else if (cfg->gc_tripwire_finalizer) {
+      cfg->gc_tripwire_finalizer(cfg->gc_tripwire_user_data);
+    }
+  } catch (...) {
+    if (cfg->gc_tripwire_finalizer) {
+      cfg->gc_tripwire_finalizer(cfg->gc_tripwire_user_data);
+    }
+    return nullptr;
+  }
   try {
     ::hermes::vm::GCConfig::Builder gcb;
     if (cfg->gc_init_heap_size) gcb.withInitHeapSize(cfg->gc_init_heap_size);
@@ -777,6 +955,55 @@ HermesRt* hermes__Runtime__NewWithConfig(const HermesRuntimeConfig* cfg) {
       gcb.withName(std::string(cfg->gc_name, cfg->gc_name_len));
     }
     gcb.withShouldRecordStats(cfg->gc_should_record_stats);
+    gcb.withOccupancyTarget(cfg->gc_occupancy_target);
+    switch (cfg->gc_should_release_unused) {
+      case HermesReleaseUnused_None:
+        gcb.withShouldReleaseUnused(::hermes::vm::kReleaseUnusedNone);
+        break;
+      case HermesReleaseUnused_Old:
+        gcb.withShouldReleaseUnused(::hermes::vm::kReleaseUnusedOld);
+        break;
+      case HermesReleaseUnused_YoungOnFull:
+        gcb.withShouldReleaseUnused(::hermes::vm::kReleaseUnusedYoungOnFull);
+        break;
+      case HermesReleaseUnused_YoungAlways:
+        gcb.withShouldReleaseUnused(::hermes::vm::kReleaseUnusedYoungAlways);
+        break;
+      default:
+        throw std::invalid_argument("invalid gc_should_release_unused");
+    }
+    gcb.withAllocInYoung(cfg->gc_alloc_in_young);
+    gcb.withRevertToYGAtTTI(cfg->gc_revert_to_yg_at_tti);
+    gcb.withOverwriteDeadYGObjects(cfg->gc_overwrite_dead_yg_objects);
+    if (tripwire) {
+      gcb.withTripwireConfig(
+          ::hermes::vm::GCTripwireConfig::Builder()
+              .withLimit(cfg->gc_tripwire_limit)
+              .withCallback(
+                  [tripwire](::hermes::vm::GCTripwireContext& ctx) {
+                    tripwire->callback(
+                        reinterpret_cast<HermesGCTripwireContext*>(&ctx),
+                        tripwire->user_data);
+                  })
+              .build());
+      // The engine's copies of the callback now keep the state alive.
+      tripwire.reset();
+    }
+
+    ::hermes::vm::CompilationMode compilation_mode;
+    switch (cfg->compilation_mode) {
+      case HermesCompilationMode_Smart:
+        compilation_mode = ::hermes::vm::SmartCompilation;
+        break;
+      case HermesCompilationMode_ForceEager:
+        compilation_mode = ::hermes::vm::ForceEagerCompilation;
+        break;
+      case HermesCompilationMode_ForceLazy:
+        compilation_mode = ::hermes::vm::ForceLazyCompilation;
+        break;
+      default:
+        throw std::invalid_argument("invalid compilation_mode");
+    }
 
     auto builder =
         ::hermes::vm::RuntimeConfig::Builder()
@@ -798,8 +1025,19 @@ HermesRt* hermes__Runtime__NewWithConfig(const HermesRuntimeConfig* cfg) {
             .withEnableAsyncGenerators(cfg->enable_async_generators)
             .withBytecodeWarmupPercent(cfg->bytecode_warmup_percent)
             .withRandomizeMemoryLayout(cfg->randomize_memory_layout)
+            .withAsyncBreakCheckInEval(cfg->async_break_check_in_eval)
+            .withOptimizedEval(cfg->optimized_eval)
+            .withVerifyEvalIR(cfg->verify_eval_ir)
+            .withNativeStackGap(cfg->native_stack_gap)
+            .withEnableSampleProfiling(cfg->enable_sample_profiling)
+            .withTrackIO(cfg->track_io)
             .withVMExperimentFlags(
-                cfg->idle_time_gc ? ::hermes::vm::experiments::IdleTimeGC : 0)
+                cfg->vm_experiment_flags |
+                (cfg->idle_time_gc ? ::hermes::vm::experiments::IdleTimeGC : 0))
+            .withJITMaxRecompiles(cfg->jit_max_recompiles)
+            .withJITRecompileThreshold(cfg->jit_recompile_threshold)
+            .withCompilationMode(compilation_mode)
+            .withTest262(cfg->test262)
             .withGCConfig(gcb.build());
 
     return finish_new_runtime(
@@ -835,8 +1073,117 @@ void hermes__RuntimeAlive__Delete(HermesRuntimeAlive* handle) {
   delete handle;
 }
 
+// Runtime data. The engine's map holds one CRuntimeData per key for the life
+// of the runtime; overwriting a key swaps the slot's contents instead of
+// going through setRuntimeDataImpl again. Hermes runs the old deleter while
+// the old entry is still in its map, so a deleter that set the same key again
+// would release the old data twice.
+struct CRuntimeData {
+  void* data;
+  HermesRuntimeDataDeleter deleter;
+
+  void release() {
+    void* d = data;
+    HermesRuntimeDataDeleter del = deleter;
+    data = nullptr;
+    deleter = nullptr;
+    if (del && d) del(d);
+  }
+};
+
+// Hermes keeps runtime data in a DenseMap that reserves these two UUIDs as
+// its empty and tombstone keys (UUIDInfo in hermes.cpp).
+static bool runtime_data_key_is_reserved(uint64_t hi, uint64_t lo) {
+  return (hi == 0 && lo == 0) ||
+      (hi == UINT64_MAX && lo == 0xFFFF0FFFFFFFFFFFull);
+}
+
+static jsi::UUID runtime_data_uuid(uint64_t hi, uint64_t lo) {
+  return jsi::UUID(
+      static_cast<uint32_t>(hi >> 32),
+      static_cast<uint16_t>(hi >> 16),
+      static_cast<uint16_t>(hi),
+      static_cast<uint16_t>(lo >> 48),
+      lo & 0xFFFFFFFFFFFFull);
+}
+
+// The slot stored under the key, or null. Every entry in the map was put
+// there by hermes__Runtime__SetData: nothing else can reach the jsi::Runtime.
+static CRuntimeData* runtime_data_slot(HermesRt* hrt, uint64_t hi, uint64_t lo) {
+  if (hrt->deleting || runtime_data_key_is_reserved(hi, lo)) return nullptr;
+  return static_cast<CRuntimeData*>(const_cast<void*>(
+      rt(hrt).getRuntimeDataImpl(runtime_data_uuid(hi, lo))));
+}
+
+bool hermes__Runtime__SetData(
+    HermesRt* hrt,
+    uint64_t hi,
+    uint64_t lo,
+    void* data,
+    HermesRuntimeDataDeleter deleter) {
+  CRuntimeData incoming{data, deleter};
+  if (hrt->deleting) {
+    // The engine is walking its map to release the entries.
+    incoming.release();
+    return true;
+  }
+  if (runtime_data_key_is_reserved(hi, lo)) {
+    incoming.release();
+    set_native_error(hrt, "reserved runtime data key");
+    return false;
+  }
+  try {
+    if (CRuntimeData* slot = runtime_data_slot(hrt, hi, lo)) {
+      CRuntimeData old = *slot;
+      *slot = incoming;
+      old.release();
+      return true;
+    }
+    auto slot = std::make_unique<CRuntimeData>(incoming);
+    rt(hrt).setRuntimeDataImpl(
+        runtime_data_uuid(hi, lo), slot.get(), [](const void* p) {
+          auto* s = static_cast<CRuntimeData*>(const_cast<void*>(p));
+          s->release();
+          delete s;
+        });
+    slot.release();
+    return true;
+  } catch (const std::exception& e) {
+    incoming.release();
+    set_native_error(hrt, e.what());
+    return false;
+  } catch (...) {
+    incoming.release();
+    set_native_error(hrt, "unknown C++ exception");
+    return false;
+  }
+}
+
+void* hermes__Runtime__GetData(HermesRt* hrt, uint64_t hi, uint64_t lo) {
+  HERMES_TRY
+  CRuntimeData* slot = runtime_data_slot(hrt, hi, lo);
+  return slot ? slot->data : nullptr;
+  HERMES_CATCH_PTR(hrt)
+}
+
+void* hermes__Runtime__GetDataIf(
+    HermesRt* hrt,
+    uint64_t hi,
+    uint64_t lo,
+    HermesRuntimeDataDeleter expected_deleter) {
+  HERMES_TRY
+  CRuntimeData* slot = runtime_data_slot(hrt, hi, lo);
+  if (!slot || slot->deleter != expected_deleter) return nullptr;
+  return slot->data;
+  HERMES_CATCH_PTR(hrt)
+}
+
 bool hermes__Runtime__HasPendingError(const HermesRt* hrt) {
   return hrt->hasPendingError();
+}
+
+bool hermes__Runtime__HasPendingErrorValue(const HermesRt* hrt) {
+  return hrt->pending_js_error != nullptr;
 }
 
 struct HermesValue hermes__Runtime__GetAndClearError(HermesRt* hrt) {
@@ -976,6 +1323,39 @@ char* hermes__String__ToUtf8Alloc(
   HERMES_CATCH_PTR(hrt)
 }
 
+void* hermes__String__CreateFromUtf16(
+    HermesRt* hrt,
+    const uint16_t* utf16,
+    size_t len) {
+  HERMES_TRY
+  jsi::String str = jsi::String::createFromUtf16(
+      rt(hrt), reinterpret_cast<const char16_t*>(utf16), len);
+  return steal_pointer(std::move(str));
+  HERMES_CATCH_PTR(hrt)
+}
+
+uint16_t* hermes__String__ToUtf16Alloc(
+    HermesRt* hrt,
+    const void* str,
+    size_t* out_len) {
+  HERMES_TRY
+  Borrowed<jsi::String> s(str);
+  return alloc_u16string(s.get().utf16(rt(hrt)), out_len);
+  HERMES_CATCH_PTR(hrt)
+}
+
+bool hermes__String__GetData(
+    HermesRt* hrt,
+    const void* str,
+    HermesStringDataCallback cb,
+    void* ctx) {
+  HERMES_TRY
+  Borrowed<jsi::String> s(str);
+  rt(hrt).getStringData(s.get(), ctx, cb);
+  return true;
+  HERMES_CATCH_BOOL(hrt)
+}
+
 bool hermes__String__StrictEquals(
     HermesRt* hrt,
     const void* a,
@@ -1028,6 +1408,14 @@ void* hermes__PropNameID__ForSymbol(HermesRt* hrt, const void* sym) {
   HERMES_CATCH_PTR(hrt)
 }
 
+void* hermes__PropNameID__Clone(HermesRt* hrt, const void* pni) {
+  HERMES_TRY
+  Borrowed<jsi::PropNameID> p(pni);
+  jsi::PropNameID copy(rt(hrt), p.get());
+  return steal_pointer(std::move(copy));
+  HERMES_CATCH_PTR(hrt)
+}
+
 char* hermes__PropNameID__ToUtf8Alloc(
     HermesRt* hrt,
     const void* pni,
@@ -1036,6 +1424,39 @@ char* hermes__PropNameID__ToUtf8Alloc(
   Borrowed<jsi::PropNameID> p(pni);
   return alloc_string(p.get().utf8(rt(hrt)), out_len);
   HERMES_CATCH_PTR(hrt)
+}
+
+void* hermes__PropNameID__ForUtf16(
+    HermesRt* hrt,
+    const uint16_t* utf16,
+    size_t len) {
+  HERMES_TRY
+  jsi::PropNameID pni = jsi::PropNameID::forUtf16(
+      rt(hrt), reinterpret_cast<const char16_t*>(utf16), len);
+  return steal_pointer(std::move(pni));
+  HERMES_CATCH_PTR(hrt)
+}
+
+uint16_t* hermes__PropNameID__ToUtf16Alloc(
+    HermesRt* hrt,
+    const void* pni,
+    size_t* out_len) {
+  HERMES_TRY
+  Borrowed<jsi::PropNameID> p(pni);
+  return alloc_u16string(p.get().utf16(rt(hrt)), out_len);
+  HERMES_CATCH_PTR(hrt)
+}
+
+bool hermes__PropNameID__GetData(
+    HermesRt* hrt,
+    const void* pni,
+    HermesStringDataCallback cb,
+    void* ctx) {
+  HERMES_TRY
+  Borrowed<jsi::PropNameID> p(pni);
+  rt(hrt).getPropNameIdData(p.get(), ctx, cb);
+  return true;
+  HERMES_CATCH_BOOL(hrt)
 }
 
 bool hermes__PropNameID__Equals(
@@ -1377,6 +1798,51 @@ struct HostFunctionClosure {
   }
 };
 
+// The callable stored in the jsi::HostFunctionType. A named type (rather
+// than a lambda) so that `getHostFunction(...).target<HostFunctionThunk>()`
+// recognises host functions created by this binding and recovers the closure.
+struct HostFunctionThunk {
+  std::shared_ptr<HostFunctionClosure> closure;
+
+  jsi::Value operator()(
+      jsi::Runtime& runtime,
+      const jsi::Value& thisVal,
+      const jsi::Value* args,
+      size_t count) const {
+    HermesRt* owner = closure->hrt;
+    // Borrow this/args (no ownership transfer).
+    HermesValue c_this = borrow_value(thisVal);
+    std::vector<HermesValue> c_args(count);
+    for (size_t i = 0; i < count; ++i) {
+      c_args[i] = borrow_value(args[i]);
+    }
+
+    HermesValue c_result = closure->callback(
+        owner, &c_this, c_args.data(), count, closure->user_data);
+
+    // An error set by the callback becomes a real JS exception.
+    if (owner->hasPendingError()) {
+      release_c_value(c_result);
+      throw_pending(owner, runtime);
+    }
+
+    // The C callback returns an OWNED HermesValue — transfer ownership
+    // into the jsi::Value.
+    return owned_c_to_jsi(c_result);
+  }
+};
+
+// Returns the closure behind `func` if it is a host function created by
+// hermes__Function__CreateFromHostFunction, or nullptr for anything else
+// (JS functions, bound functions, host functions made by other C++ code).
+static const HostFunctionClosure* host_function_closure(
+    HermesRt* hrt, const jsi::Function& func) {
+  if (!func.isHostFunction(rt(hrt))) return nullptr;
+  const HostFunctionThunk* thunk =
+      func.getHostFunction(rt(hrt)).target<HostFunctionThunk>();
+  return thunk ? thunk->closure.get() : nullptr;
+}
+
 struct HermesValue hermes__Function__Call(
     HermesRt* hrt,
     const void* func,
@@ -1459,32 +1925,7 @@ void* hermes__Function__CreateFromHostFunction(
       rt(hrt),
       pni.get(),
       param_count,
-      [closure](
-          jsi::Runtime& runtime,
-          const jsi::Value& thisVal,
-          const jsi::Value* args,
-          size_t count) -> jsi::Value {
-        HermesRt* owner = closure->hrt;
-        // Borrow this/args (no ownership transfer).
-        HermesValue c_this = borrow_value(thisVal);
-        std::vector<HermesValue> c_args(count);
-        for (size_t i = 0; i < count; ++i) {
-          c_args[i] = borrow_value(args[i]);
-        }
-
-        HermesValue c_result = closure->callback(
-            owner, &c_this, c_args.data(), count, closure->user_data);
-
-        // An error set by the callback becomes a real JS exception.
-        if (owner->hasPendingError()) {
-          release_c_value(c_result);
-          throw_pending(owner, runtime);
-        }
-
-        // The C callback returns an OWNED HermesValue — transfer ownership
-        // into the jsi::Value.
-        return owned_c_to_jsi(c_result);
-      });
+      HostFunctionThunk{closure});
 
   return steal_pointer(std::move(func));
   HERMES_CATCH_PTR(hrt)
@@ -1495,6 +1936,26 @@ bool hermes__Function__IsHostFunction(HermesRt* hrt, const void* func) {
   Borrowed<jsi::Function> f(func);
   return f.get().isHostFunction(rt(hrt));
   HERMES_CATCH_BOOL(hrt)
+}
+
+void* hermes__Function__GetHostFunctionData(HermesRt* hrt, const void* func) {
+  HERMES_TRY
+  Borrowed<jsi::Function> f(func);
+  const HostFunctionClosure* closure = host_function_closure(hrt, f.get());
+  return closure ? closure->user_data : nullptr;
+  HERMES_CATCH_PTR(hrt)
+}
+
+void* hermes__Function__GetHostFunctionDataIf(
+    HermesRt* hrt,
+    const void* func,
+    HermesHostFunctionCallback expected_callback) {
+  HERMES_TRY
+  Borrowed<jsi::Function> f(func);
+  const HostFunctionClosure* closure = host_function_closure(hrt, f.get());
+  if (!closure || closure->callback != expected_callback) return nullptr;
+  return closure->user_data;
+  HERMES_CATCH_PTR(hrt)
 }
 
 void hermes__Function__Release(void* pv) {
@@ -1685,6 +2146,36 @@ void* hermes__ArrayBuffer__New(HermesRt* hrt, size_t size) {
   HERMES_CATCH_PTR(hrt)
 }
 
+void* hermes__ArrayBuffer__NewExternal(
+    HermesRt* hrt,
+    uint8_t* data,
+    size_t len,
+    HermesExternalBufferFinalizer finalizer,
+    void* user_data) {
+  HERMES_TRY
+  std::shared_ptr<ExternalMutableBuffer> buffer;
+  try {
+    buffer = std::make_shared<ExternalMutableBuffer>(
+        data, len, finalizer, user_data);
+  } catch (...) {
+    // Nothing owns user_data yet.
+    if (finalizer) finalizer(user_data);
+    throw;
+  }
+  // From here on destroying `buffer` runs the finalizer, so every failure
+  // below releases the memory exactly once.
+  if (!data && len != 0) {
+    throw std::invalid_argument("external ArrayBuffer data is null");
+  }
+  // Hermes stores the length as uint32_t and would silently truncate it.
+  if (static_cast<uint64_t>(len) > std::numeric_limits<uint32_t>::max()) {
+    throw std::length_error("external ArrayBuffer is larger than 4 GiB");
+  }
+  jsi::ArrayBuffer ab(*hrt->runtime, std::move(buffer));
+  return steal_pointer(std::move(ab));
+  HERMES_CATCH_PTR(hrt)
+}
+
 // A detached ArrayBuffer reads as empty (as `byteLength` does in JS); Hermes
 // throws for size() and data() on one.
 size_t hermes__ArrayBuffer__Size(HermesRt* hrt, const void* buf) {
@@ -1817,6 +2308,8 @@ void* hermes__Object__GetNativeStateIf(
 // PreparedJavaScript
 // ---------------------------------------------------------------------------
 
+static facebook::hermes::IHermesRootAPI* getRootAPI();
+
 HermesPreparedJs* hermes__Runtime__PrepareJavaScript(
     HermesRt* hrt,
     const uint8_t* data,
@@ -1827,6 +2320,16 @@ HermesPreparedJs* hermes__Runtime__PrepareJavaScript(
   std::string source_url(url, url_len);
   auto buf = std::make_shared<jsi::StringBuffer>(
       std::string(reinterpret_cast<const char*>(data), len));
+  // Hermes stores a bytecode buffer as is and only validates it when the
+  // script is evaluated. Check it here, so that a bad buffer is reported by
+  // the call that supplied it. The copy above is aligned for bytecode.
+  if (getRootAPI()->isHermesBytecode(buf->data(), buf->size())) {
+    std::string error;
+    if (!getRootAPI()->hermesBytecodeSanityCheck(
+            buf->data(), buf->size(), &error)) {
+      throw jsi::JSINativeException("Invalid Hermes bytecode: " + error);
+    }
+  }
   auto prepared = hrt->runtime->prepareJavaScript(buf, std::move(source_url));
   auto result = new HermesPreparedJs();
   result->prepared = std::move(prepared);
@@ -1918,6 +2421,22 @@ bool hermes__HermesBytecodeSanityCheck(const uint8_t* data, size_t len) {
   return getRootAPI()->hermesBytecodeSanityCheck(data, len);
 }
 
+bool hermes__HermesBytecodeSanityCheckMsg(
+    const uint8_t* data,
+    size_t len,
+    char** out_msg) {
+  *out_msg = nullptr;
+  try {
+    std::string msg;
+    if (getRootAPI()->hermesBytecodeSanityCheck(data, len, &msg)) return true;
+    // NULL if the allocation fails; the caller then has no message.
+    *out_msg = dup_bytes(msg.data(), msg.size());
+  } catch (...) {
+    // Building the message failed; report the failure without one.
+  }
+  return false;
+}
+
 void hermes__Runtime__WatchTimeLimit(HermesRt* hrt, uint32_t timeout_ms) {
 #ifdef __wasi__
   wasi_time_limit_set(hrt, timeout_ms);
@@ -1954,10 +2473,14 @@ void hermes__InterruptHandle__Delete(HermesInterruptHandle* handle) {
 }
 
 bool hermes__EnableSamplingProfiler(void) {
+  return hermes__EnableSamplingProfilerHz(100);
+}
+
+bool hermes__EnableSamplingProfilerHz(double mean_hz_freq) {
   // Hermes throws std::logic_error when it was built without the profiler,
   // as on WASI.
   try {
-    getRootAPI()->enableSamplingProfiler();
+    getRootAPI()->enableSamplingProfiler(mean_hz_freq);
     return true;
   } catch (...) {
     return false;
@@ -1979,6 +2502,17 @@ bool hermes__DumpSampledTraceToFile(const char* filename) {
     return true;
   } catch (...) {
     return false;
+  }
+}
+
+char* hermes__DumpSampledTraceAlloc(size_t* out_len) {
+  // Hermes throws std::logic_error when it was built without the profiler.
+  try {
+    std::ostringstream os;
+    getRootAPI()->dumpSampledTraceToStream(os);
+    return alloc_string(os.str(), out_len);
+  } catch (...) {
+    return nullptr;
   }
 }
 
@@ -2044,6 +2578,16 @@ void hermes__Runtime__UnregisterForProfiling(HermesRt* hrt) {
   HERMES_TRY
   getIHermes(hrt)->unregisterForProfiling();
   HERMES_CATCH_VOID(hrt)
+}
+
+char* hermes__Runtime__SampledTraceToDevToolsJSONAlloc(
+    HermesRt* hrt,
+    size_t* out_len) {
+  HERMES_TRY
+  std::ostringstream os;
+  getIHermes(hrt)->sampledTraceToStreamInDevToolsFormat(os);
+  return alloc_string(os.str(), out_len);
+  HERMES_CATCH_PTR(hrt)
 }
 
 // ---------------------------------------------------------------------------
@@ -2112,6 +2656,27 @@ uint64_t hermes__Value__GetUniqueID(
   HERMES_CATCH_ZERO(hrt)
 }
 
+void* hermes__Runtime__GetObjectForID(HermesRt* hrt, uint64_t id) {
+  HERMES_TRY
+  // Null unless the ID names a live JS object.
+  jsi::Value v = getIHermes(hrt)->getObjectForID(id);
+  if (!v.isObject()) return nullptr;
+  return steal_pointer(std::move(v).getObject(rt(hrt)));
+  HERMES_CATCH_PTR(hrt)
+}
+
+// ---------------------------------------------------------------------------
+// IO tracking
+// ---------------------------------------------------------------------------
+
+char* hermes__Runtime__GetIOTrackingInfoJSONAlloc(
+    HermesRt* hrt,
+    size_t* out_len) {
+  HERMES_TRY
+  return alloc_string(getIHermes(hrt)->getIOTrackingInfoJSON(), out_len);
+  HERMES_CATCH_PTR(hrt)
+}
+
 // ---------------------------------------------------------------------------
 // Reset timezone cache
 // ---------------------------------------------------------------------------
@@ -2151,12 +2716,263 @@ bool hermes__Runtime__GetHeapInfo(
   HERMES_CATCH_BOOL(hrt)
 }
 
+// The engine sizes a snapshot with a first pass that writes to the
+// process-wide llvh::nulls() stream, which is not thread-safe, so snapshots
+// of different runtimes must not be taken at the same time. Recursive, so
+// that a write callback may itself take a snapshot of another runtime.
+static std::recursive_mutex g_snapshot_mutex;
+
 bool hermes__Runtime__CreateSnapshotToFile(
+    HermesRt* hrt,
+    const char* path,
+    size_t path_len,
+    bool capture_numeric_value) {
+  HERMES_TRY
+  std::lock_guard<std::recursive_mutex> lock(g_snapshot_mutex);
+  hrt->runtime->instrumentation().createSnapshotToFile(
+      std::string(path, path_len), {capture_numeric_value});
+  return true;
+  HERMES_CATCH_BOOL(hrt)
+}
+
+char* hermes__Runtime__GetRecordedGCStatsAlloc(HermesRt* hrt, size_t* out_len) {
+  HERMES_TRY
+  return alloc_string(
+      hrt->runtime->instrumentation().getRecordedGCStats(), out_len);
+  HERMES_CATCH_PTR(hrt)
+}
+
+// A std::streambuf that forwards everything written to it to a
+// HermesWriteCallback. It does not buffer: the engine writes through an
+// llvh::raw_os_ostream, which already does. Once the callback reports a
+// failure the rest of the output is dropped.
+class CallbackStreambuf final : public std::streambuf {
+ public:
+  CallbackStreambuf(HermesWriteCallback cb, void* user_data)
+      : cb_(cb), user_data_(user_data) {}
+
+  bool failed() const {
+    return failed_;
+  }
+
+ protected:
+  std::streamsize xsputn(const char* s, std::streamsize n) override {
+    if (failed_) return 0;
+    if (n > 0 && !cb_(s, static_cast<size_t>(n), user_data_)) {
+      failed_ = true;
+      return 0;
+    }
+    return n;
+  }
+
+  int_type overflow(int_type ch) override {
+    if (traits_type::eq_int_type(ch, traits_type::eof())) {
+      return traits_type::not_eof(ch);
+    }
+    char c = traits_type::to_char_type(ch);
+    return xsputn(&c, 1) == 1 ? ch : traits_type::eof();
+  }
+
+ private:
+  HermesWriteCallback cb_;
+  void* user_data_;
+  bool failed_ = false;
+};
+
+// Run `write` against a std::ostream backed by `cb`. Returns false with a
+// pending error if the callback reported a failure.
+static bool write_to_callback(
+    HermesRt* hrt,
+    HermesWriteCallback cb,
+    void* user_data,
+    const std::function<void(std::ostream&)>& write) {
+  CallbackStreambuf buf(cb, user_data);
+  std::ostream os(&buf);
+  write(os);
+  os.flush();
+  if (buf.failed()) {
+    set_native_error(hrt, "write callback failed");
+    return false;
+  }
+  return true;
+}
+
+bool hermes__Runtime__CreateSnapshotToStream(
+    HermesRt* hrt,
+    bool capture_numeric_value,
+    HermesWriteCallback cb,
+    void* user_data) {
+  HERMES_TRY
+  std::lock_guard<std::recursive_mutex> lock(g_snapshot_mutex);
+  return write_to_callback(hrt, cb, user_data, [&](std::ostream& os) {
+    hrt->runtime->instrumentation().createSnapshotToStream(
+        os, {capture_numeric_value});
+  });
+  HERMES_CATCH_BOOL(hrt)
+}
+
+bool hermes__Runtime__StartHeapSampling(
+    HermesRt* hrt,
+    size_t sampling_interval) {
+  HERMES_TRY
+  if (hrt->heap_sampling) {
+    throw std::logic_error("heap sampling is already active");
+  }
+  if (hrt->heap_tracker) {
+    throw std::logic_error(
+        "cannot sample the heap while heap object stack traces are tracked");
+  }
+  hrt->runtime->instrumentation().startHeapSampling(sampling_interval);
+  hrt->heap_sampling = true;
+  return true;
+  HERMES_CATCH_BOOL(hrt)
+}
+
+bool hermes__Runtime__StopHeapSampling(
+    HermesRt* hrt,
+    HermesWriteCallback cb,
+    void* user_data) {
+  HERMES_TRY
+  if (!hrt->heap_sampling) {
+    throw std::logic_error("heap sampling is not active");
+  }
+  hrt->heap_sampling = false;
+  return write_to_callback(hrt, cb, user_data, [&](std::ostream& os) {
+    hrt->runtime->instrumentation().stopHeapSampling(os);
+  });
+  HERMES_CATCH_BOOL(hrt)
+}
+
+// The C callback behind an active heap object tracking session. Shared by the
+// HermesRt and the std::function handed to the engine; the finalizer runs
+// when the last of them lets go.
+struct HeapFragmentTracker {
+  HermesHeapFragmentCallback cb;
+  void* user_data;
+  HermesHeapFragmentFinalizer finalizer;
+  bool failed = false;
+
+  HeapFragmentTracker(
+      HermesHeapFragmentCallback cb,
+      void* user_data,
+      HermesHeapFragmentFinalizer finalizer)
+      : cb(cb), user_data(user_data), finalizer(finalizer) {}
+  HeapFragmentTracker(const HeapFragmentTracker&) = delete;
+  HeapFragmentTracker& operator=(const HeapFragmentTracker&) = delete;
+
+  ~HeapFragmentTracker() {
+    if (finalizer) finalizer(user_data);
+  }
+};
+
+bool hermes__Runtime__StartTrackingHeapObjectStackTraces(
+    HermesRt* hrt,
+    HermesHeapFragmentCallback cb,
+    void* user_data,
+    HermesHeapFragmentFinalizer finalizer) {
+  // Owns `user_data` from here on: every failure path below finalizes it.
+  std::shared_ptr<HeapFragmentTracker> tracker;
+  try {
+    tracker = std::make_shared<HeapFragmentTracker>(cb, user_data, finalizer);
+  } catch (...) {
+    if (finalizer) finalizer(user_data);
+    set_native_error(hrt, "out of memory");
+    return false;
+  }
+  HERMES_TRY
+  if (hrt->heap_tracker) {
+    throw std::logic_error("heap object stack traces are already tracked");
+  }
+  if (hrt->heap_sampling) {
+    throw std::logic_error(
+        "cannot track heap object stack traces while the heap is sampled");
+  }
+  using Update = jsi::Instrumentation::HeapStatsUpdate;
+  std::function<void(uint64_t, std::chrono::microseconds, std::vector<Update>)>
+      fn;
+  if (cb) {
+    fn = [tracker](
+             uint64_t last_seen_object_id,
+             std::chrono::microseconds timestamp,
+             std::vector<Update> stats) {
+      if (tracker->failed) return;
+      std::vector<HermesHeapStatsUpdate> out;
+      out.reserve(stats.size());
+      for (const auto& s : stats) {
+        out.push_back({std::get<0>(s), std::get<1>(s), std::get<2>(s)});
+      }
+      if (!tracker->cb(
+              last_seen_object_id,
+              static_cast<uint64_t>(timestamp.count()),
+              out.data(),
+              out.size(),
+              tracker->user_data)) {
+        tracker->failed = true;
+      }
+    };
+  }
+  hrt->runtime->instrumentation().startTrackingHeapObjectStackTraces(
+      std::move(fn));
+  hrt->heap_tracker = std::move(tracker);
+  return true;
+  HERMES_CATCH_BOOL(hrt)
+}
+
+bool hermes__Runtime__StopTrackingHeapObjectStackTraces(HermesRt* hrt) {
+  HERMES_TRY
+  if (!hrt->heap_tracker) {
+    throw std::logic_error("heap object stack traces are not tracked");
+  }
+  // Let go of the tracker whether or not the engine throws; the engine drops
+  // its copy of the callback when it stops.
+  std::shared_ptr<HeapFragmentTracker> tracker = std::move(hrt->heap_tracker);
+  hrt->heap_tracker = nullptr;
+  hrt->runtime->instrumentation().stopTrackingHeapObjectStackTraces();
+  if (tracker->failed) {
+    throw std::runtime_error("heap object tracking callback failed");
+  }
+  return true;
+  HERMES_CATCH_BOOL(hrt)
+}
+
+char* hermes__Runtime__FlushAndDisableBridgeTrafficTraceAlloc(
+    HermesRt* hrt,
+    size_t* out_len) {
+  HERMES_TRY
+  return alloc_string(
+      hrt->runtime->instrumentation().flushAndDisableBridgeTrafficTrace(),
+      out_len);
+  HERMES_CATCH_PTR(hrt)
+}
+
+bool hermes__Runtime__WriteBasicBlockProfileTraceToFile(
     HermesRt* hrt,
     const char* path,
     size_t path_len) {
   HERMES_TRY
-  hrt->runtime->instrumentation().createSnapshotToFile(
+  hrt->runtime->instrumentation().writeBasicBlockProfileTraceToFile(
+      std::string(path, path_len));
+  return true;
+  HERMES_CATCH_BOOL(hrt)
+}
+
+bool hermes__Runtime__DumpOpcodeStats(
+    HermesRt* hrt,
+    HermesWriteCallback cb,
+    void* user_data) {
+  HERMES_TRY
+  return write_to_callback(hrt, cb, user_data, [&](std::ostream& os) {
+    hrt->runtime->instrumentation().dumpOpcodeStats(os);
+  });
+  HERMES_CATCH_BOOL(hrt)
+}
+
+bool hermes__Runtime__DumpProfilerSymbolsToFile(
+    HermesRt* hrt,
+    const char* path,
+    size_t path_len) {
+  HERMES_TRY
+  hrt->runtime->instrumentation().dumpProfilerSymbolsToFile(
       std::string(path, path_len));
   return true;
   HERMES_CATCH_BOOL(hrt)
@@ -2392,6 +3208,21 @@ void hermes__Runtime__ClearEventLoopControl(HermesRt* hrt) {
       hrt->runtime.get());
   if (setter) setter->setEventLoopControl(nullptr);
   hrt->retired_event_loops.push_back(std::move(hrt->event_loop));
+}
+
+void* hermes__Runtime__GetEventLoopControl(
+    HermesRt* hrt,
+    HermesEventLoopControlFinalizer* out_finalizer) {
+  *out_finalizer = nullptr;
+  auto* setter = jsi::castInterface<facebook::hermes::ISetEventLoopControl>(
+      hrt->runtime.get());
+  // Only a control installed through this binding has user data to return.
+  if (!setter || !hrt->event_loop ||
+      setter->getEventLoopControl() != hrt->event_loop.get()) {
+    return nullptr;
+  }
+  *out_finalizer = hrt->event_loop->finalizer();
+  return hrt->event_loop->userData();
 }
 
 bool hermes__Task__Run(HermesRt* hrt, HermesTask* task) {

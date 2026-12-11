@@ -13,6 +13,12 @@ use crate::{Runtime, handle_result};
 /// Provides access to the raw bytes backing an `ArrayBuffer`. Because
 /// JavaScript can write to the same memory at any time the runtime runs, the
 /// bytes are exposed as `[Cell<u8>]` rather than `[u8]`.
+///
+/// The same holds for memory handed to the engine with
+/// [`ArrayBuffer::from_vec`], [`ArrayBuffer::from_boxed`] or
+/// [`ArrayBuffer::from_raw_parts`]: the engine does not copy it, so from then
+/// on it is shared with JavaScript and is only reachable from Rust as
+/// `Cell`s, through [`ArrayBuffer::data`] and [`MutableBuffer::data`].
 pub struct ArrayBuffer<'rt> {
     pub(crate) pv: *mut c_void,
     pub(crate) rt: &'rt Runtime,
@@ -44,12 +50,103 @@ fn write_in(cells: &[Cell<u8>], offset: usize, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Finalizer of the buffers made by [`ArrayBuffer::from_vec`]: `user_data` is
+/// the `Box<Vec<u8>>` that owns the bytes. Freeing a `Vec<u8>` is fine on any
+/// thread, which matters because the garbage collector may call this from
+/// its background thread.
+unsafe extern "C" fn drop_boxed_vec(user_data: *mut c_void) {
+    drop(unsafe { Box::from_raw(user_data.cast::<Vec<u8>>()) });
+}
+
 impl<'rt> ArrayBuffer<'rt> {
     /// Create a new zero-filled `ArrayBuffer` with the given size in bytes.
     pub fn new(rt: &'rt Runtime, size: usize) -> Result<Self> {
         let pv = unsafe { hermes__ArrayBuffer__New(rt.raw, size) };
         Ok(ArrayBuffer {
             pv: handle_result(rt, pv, "ArrayBuffer::new")?,
+            rt,
+        })
+    }
+
+    /// Create an `ArrayBuffer` over the bytes of `bytes` without copying
+    /// them.
+    ///
+    /// Ownership of the allocation moves into the engine, which frees it once
+    /// nothing uses it any more: after the `ArrayBuffer` is garbage collected
+    /// or detached (for example by `ArrayBuffer.prototype.transfer`, which
+    /// copies the bytes into a buffer of the engine's own), or when the
+    /// runtime is dropped, and not before every [`MutableBuffer`] obtained
+    /// from it is dropped too. On failure the bytes are freed before this
+    /// returns.
+    ///
+    /// The buffer has `bytes.len()` bytes; spare capacity is kept allocated
+    /// but never exposed. JavaScript and Rust share the memory from here on,
+    /// so Rust reads and writes it as `Cell`s through [`data`](Self::data).
+    ///
+    /// Fails if `bytes` is longer than `u32::MAX` bytes, the largest
+    /// `ArrayBuffer` Hermes supports.
+    pub fn from_vec(rt: &'rt Runtime, bytes: Vec<u8>) -> Result<Self> {
+        // Box the Vec rather than taking it apart: the finalizer then frees
+        // it with the capacity it was allocated with, and the heap block
+        // never moves.
+        let owner = Box::into_raw(Box::new(bytes));
+        // SAFETY: `owner` was just made from a Box, and nothing else refers
+        // to it. No reference to the Vec is formed again until the finalizer
+        // drops it.
+        let (data, len) = unsafe { ((*owner).as_mut_ptr(), (*owner).len()) };
+        // SAFETY: `data` is valid for `len` initialized bytes until
+        // `drop_boxed_vec` frees the Vec, which may happen on any thread.
+        // The Vec is unreachable from Rust, so the only access to the bytes
+        // is through the `Cell`s this type hands out.
+        unsafe { Self::from_raw_parts(rt, data, len, drop_boxed_vec, owner.cast()) }
+    }
+
+    /// Create an `ArrayBuffer` over the bytes of `bytes` without copying
+    /// them. See [`from_vec`](Self::from_vec), which this is a shorthand for.
+    pub fn from_boxed(rt: &'rt Runtime, bytes: Box<[u8]>) -> Result<Self> {
+        // A boxed slice becomes a Vec of the same allocation.
+        Self::from_vec(rt, bytes.into_vec())
+    }
+
+    /// Create an `ArrayBuffer` over `len` bytes at `data` that something else
+    /// owns (a memory map, a buffer of another library, a slice of a larger
+    /// allocation), without copying them.
+    ///
+    /// `finalizer` is called with `user_data` exactly once, when the engine
+    /// lets go of the memory: after the `ArrayBuffer` is garbage collected or
+    /// detached, or when the runtime is dropped, and not before every
+    /// [`MutableBuffer`] obtained from it is dropped too. If this function
+    /// fails, the finalizer has already run when it returns.
+    ///
+    /// Fails if `data` is null and `len` is not 0, or if `len` is more than
+    /// `u32::MAX`, the largest `ArrayBuffer` Hermes supports. A buffer of
+    /// length 0 may have any `data`, which is never dereferenced.
+    ///
+    /// # Safety
+    /// - `data` must be valid for reads and writes of `len` initialized bytes
+    ///   from the call until `finalizer` is called.
+    /// - For that whole time the memory is shared with JavaScript, which
+    ///   reads and writes it whenever the runtime runs. No `&[u8]` or
+    ///   `&mut [u8]` to it may be live while the runtime can run or while a
+    ///   `[Cell<u8>]` view of it ([`data`](Self::data),
+    ///   [`MutableBuffer::data`]) is in use, and no other thread may access
+    ///   it. Access it as `Cell`s, or through raw pointers on the runtime's
+    ///   thread.
+    /// - `finalizer` must be safe to call once with `user_data` from any
+    ///   thread: the garbage collector may run it on its background thread.
+    ///   It must not unwind and must not use the runtime.
+    pub unsafe fn from_raw_parts(
+        rt: &'rt Runtime,
+        data: *mut u8,
+        len: usize,
+        finalizer: HermesExternalBufferFinalizer,
+        user_data: *mut c_void,
+    ) -> Result<Self> {
+        let pv = unsafe {
+            hermes__ArrayBuffer__NewExternal(rt.raw, data, len, Some(finalizer), user_data)
+        };
+        Ok(ArrayBuffer {
+            pv: handle_result(rt, pv, "ArrayBuffer::from_raw_parts")?,
             rt,
         })
     }
@@ -70,9 +167,10 @@ impl<'rt> ArrayBuffer<'rt> {
 
     /// Get the [`MutableBuffer`] backing this ArrayBuffer, if it has one.
     ///
-    /// Only buffers created from native memory (such as with
-    /// [`ArrayBuffer::new`]) have one; buffers created in JS, and detached
-    /// buffers, return `None`.
+    /// Only buffers created from native memory (with [`ArrayBuffer::new`],
+    /// [`ArrayBuffer::from_vec`], [`ArrayBuffer::from_boxed`] or
+    /// [`ArrayBuffer::from_raw_parts`]) have one; buffers created in JS, and
+    /// detached buffers, return `None`.
     pub fn try_get_mutable_buffer(&self) -> Result<Option<MutableBuffer>> {
         let raw = unsafe { hermes__ArrayBuffer__TryGetMutableBuffer(self.rt.raw, self.pv) };
         check_error(self.rt.raw)?;
@@ -104,7 +202,11 @@ impl<'rt> ArrayBuffer<'rt> {
 /// [`ArrayBuffer::try_get_mutable_buffer`].
 ///
 /// Shares the memory with the ArrayBuffer and keeps it alive on its own, even
-/// after the ArrayBuffer is garbage collected or the runtime is dropped.
+/// after the ArrayBuffer is garbage collected or the runtime is dropped. For
+/// caller-owned memory ([`ArrayBuffer::from_vec`],
+/// [`ArrayBuffer::from_raw_parts`]) that means the finalizer does not run
+/// while a `MutableBuffer` exists, and runs when the last one is dropped if
+/// the engine has let go by then.
 pub struct MutableBuffer {
     raw: *mut HermesMutableBuffer,
     // JS may still write to the memory on the runtime's thread.

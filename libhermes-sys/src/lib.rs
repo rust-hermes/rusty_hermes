@@ -83,6 +83,24 @@ pub struct HermesInterruptHandle {
     _private: [u8; 0],
 }
 
+/// Opaque handle to the context passed to a GC tripwire callback.
+#[repr(C)]
+pub struct HermesGCTripwireContext {
+    _private: [u8; 0],
+}
+
+/// Compilation modes, for `HermesRuntimeConfig::compilation_mode`.
+pub const HermesCompilationMode_Smart: i32 = 0;
+pub const HermesCompilationMode_ForceEager: i32 = 1;
+pub const HermesCompilationMode_ForceLazy: i32 = 2;
+
+/// How aggressively to return unused memory to the OS, for
+/// `HermesRuntimeConfig::gc_should_release_unused`.
+pub const HermesReleaseUnused_None: i32 = 0;
+pub const HermesReleaseUnused_Old: i32 = 1;
+pub const HermesReleaseUnused_YoungOnFull: i32 = 2;
+pub const HermesReleaseUnused_YoungAlways: i32 = 3;
+
 /// Standard JS error types, for `hermes__Runtime__CreateError`.
 pub const HermesErrorKind_Error: i32 = 0;
 pub const HermesErrorKind_EvalError: i32 = 1;
@@ -141,6 +159,19 @@ pub struct HermesRuntimeConfig {
     pub bytecode_warmup_percent: u32,
     pub randomize_memory_layout: bool,
     pub idle_time_gc: bool,
+    pub async_break_check_in_eval: bool,
+    pub optimized_eval: bool,
+    pub verify_eval_ir: bool,
+    pub native_stack_gap: u32,
+    pub enable_sample_profiling: bool,
+    pub track_io: bool,
+    /// `hermes::vm::experiments` bits. `idle_time_gc` is OR-ed in on top.
+    pub vm_experiment_flags: u32,
+    pub jit_max_recompiles: u32,
+    pub jit_recompile_threshold: u32,
+    /// One of the `HermesCompilationMode_*` constants.
+    pub compilation_mode: i32,
+    pub test262: bool,
     /// Initial GC heap size in bytes; 0 means the Hermes default.
     pub gc_init_heap_size: usize,
     /// Maximum GC heap size in bytes; 0 means the Hermes default.
@@ -149,7 +180,31 @@ pub struct HermesRuntimeConfig {
     pub gc_name: *const c_char,
     pub gc_name_len: usize,
     pub gc_should_record_stats: bool,
+    pub gc_occupancy_target: f64,
+    /// One of the `HermesReleaseUnused_*` constants.
+    pub gc_should_release_unused: i32,
+    pub gc_alloc_in_young: bool,
+    pub gc_revert_to_yg_at_tti: bool,
+    pub gc_overwrite_dead_yg_objects: bool,
+    /// Live heap size in bytes at which the tripwire fires.
+    pub gc_tripwire_limit: usize,
+    /// Tripwire callback, or `None` for no tripwire.
+    pub gc_tripwire_callback: Option<HermesGCTripwireCallback>,
+    /// Passed to the tripwire callback. `hermes__Runtime__NewWithConfig`
+    /// takes ownership of it whether or not it succeeds.
+    pub gc_tripwire_user_data: *mut c_void,
+    /// Called on `gc_tripwire_user_data` once the runtime is gone.
+    pub gc_tripwire_finalizer: Option<HermesGCTripwireFinalizer>,
 }
+
+/// GC tripwire callback. Runs on the runtime's thread in the middle of a
+/// collection, at most once per runtime. It must not call into the runtime
+/// and must not unwind. `ctx` is only valid for the duration of the call.
+pub type HermesGCTripwireCallback =
+    unsafe extern "C" fn(ctx: *mut HermesGCTripwireContext, user_data: *mut c_void);
+
+/// Called when the tripwire state is released.
+pub type HermesGCTripwireFinalizer = unsafe extern "C" fn(user_data: *mut c_void);
 
 /// Fatal handler callback signature.
 pub type HermesFatalHandler = unsafe extern "C" fn(msg: *const u8, len: usize);
@@ -197,8 +252,29 @@ pub type HermesHostObjectGetPropertyNamesCallback = unsafe extern "C" fn(
 /// [`HermesHostFunctionFinalizer`].
 pub type HermesHostObjectFinalizer = unsafe extern "C" fn(user_data: *mut c_void);
 
+/// Receives one run of a string's characters from `hermes__String__GetData`
+/// or `hermes__PropNameID__GetData`. When `ascii` is true `data` points to
+/// `num` 7-bit characters (one byte each), otherwise to `num` UTF-16 code
+/// units. The pointer is only valid during the call, and the callback must not
+/// use the runtime or unwind.
+pub type HermesStringDataCallback =
+    unsafe extern "C" fn(ctx: *mut c_void, ascii: bool, data: *const c_void, num: usize);
+
 /// Called when NativeState is released.
 pub type HermesNativeStateFinalizer = unsafe extern "C" fn(data: *mut c_void);
+
+/// Called when the engine lets go of the memory given to
+/// `hermes__ArrayBuffer__NewExternal`. The binding owns `user_data` from the
+/// moment that function is called: on failure the finalizer has already run
+/// when null is returned. It runs exactly once, on whichever thread drops the
+/// last reference: the garbage collector's (which may be a background
+/// thread), the one destroying the runtime, or the one deleting the last
+/// [`HermesMutableBuffer`].
+pub type HermesExternalBufferFinalizer = unsafe extern "C" fn(user_data: *mut c_void);
+
+/// Called when runtime data is released: when its entry is overwritten or the
+/// runtime is deleted.
+pub type HermesRuntimeDataDeleter = unsafe extern "C" fn(data: *mut c_void);
 
 /// Event loop control: schedule a task. Takes ownership of `task`, which must
 /// eventually be run with `hermes__Task__Run` and/or freed with
@@ -221,6 +297,41 @@ pub type HermesEventLoopControlFinalizer = unsafe extern "C" fn(user_data: *mut 
 pub type HermesHeapInfoCallback =
     unsafe extern "C" fn(key: *const c_char, key_len: usize, value: i64, user_data: *mut c_void);
 
+/// Output sink for the instrumentation calls that write to a `std::ostream`.
+/// Invoked zero or more times with consecutive chunks of the output. Returns
+/// `false` to report a failure: the callback is not invoked again and the
+/// call it was passed to fails.
+pub type HermesWriteCallback =
+    unsafe extern "C" fn(data: *const c_char, len: usize, user_data: *mut c_void) -> bool;
+
+/// One entry of a heap object tracking update (jsi `HeapStatsUpdate`): the
+/// index of a fragment (all objects allocated within one time slice), the
+/// number of objects in it and the number of bytes they use.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HermesHeapStatsUpdate {
+    pub fragment_index: u64,
+    pub num_objects: u64,
+    pub num_bytes: u64,
+}
+
+/// Heap object tracking callback: invoked on the runtime's thread, while the
+/// engine is in the middle of an allocation, so it must not call back into
+/// the runtime. `stats` is borrowed for the duration of the call. Returns
+/// `false` to report a failure: the callback is not invoked again and
+/// [`hermes__Runtime__StopTrackingHeapObjectStackTraces`] fails.
+pub type HermesHeapFragmentCallback = unsafe extern "C" fn(
+    last_seen_object_id: u64,
+    timestamp_us: u64,
+    stats: *const HermesHeapStatsUpdate,
+    stats_len: usize,
+    user_data: *mut c_void,
+) -> bool;
+
+/// Same ownership rule as [`HermesHostFunctionFinalizer`]: runs exactly once,
+/// when tracking stops, when the runtime is destroyed, or when starting fails.
+pub type HermesHeapFragmentFinalizer = unsafe extern "C" fn(user_data: *mut c_void);
+
 unsafe extern "C" {
     // -----------------------------------------------------------------------
     // Memory helpers
@@ -237,6 +348,18 @@ unsafe extern "C" {
 
     /// Fill `out` with the engine's default configuration.
     pub fn hermes__RuntimeConfig__Default(out: *mut HermesRuntimeConfig);
+
+    /// Fill `out` with `hardenedHermesRuntimeConfig()`, Hermes's starting
+    /// point for running untrusted JavaScript.
+    pub fn hermes__RuntimeConfig__Hardened(out: *mut HermesRuntimeConfig);
+
+    /// Write a heap snapshot to `path` from inside a tripwire callback.
+    /// Returns 0 on success and an errno value otherwise.
+    pub fn hermes__GCTripwireContext__CreateSnapshotToFile(
+        ctx: *mut HermesGCTripwireContext,
+        path: *const c_char,
+        path_len: usize,
+    ) -> i32;
 
     // -----------------------------------------------------------------------
     // Runtime lifecycle
@@ -257,7 +380,31 @@ unsafe extern "C" {
     pub fn hermes__RuntimeAlive__IsAlive(handle: *const HermesRuntimeAlive) -> bool;
     pub fn hermes__RuntimeAlive__Delete(handle: *mut HermesRuntimeAlive);
 
+    /// Store `data` in the runtime under the UUID `hi:lo`, replacing any
+    /// entry already there. Always takes ownership of `data`: on failure
+    /// (returns false with a pending error) `deleter` has already run.
+    pub fn hermes__Runtime__SetData(
+        rt: *mut HermesRt,
+        hi: u64,
+        lo: u64,
+        data: *mut c_void,
+        deleter: HermesRuntimeDataDeleter,
+    ) -> bool;
+    /// Returns the data pointer, or null if nothing is stored under the key.
+    pub fn hermes__Runtime__GetData(rt: *mut HermesRt, hi: u64, lo: u64) -> *mut c_void;
+    /// Returns the data pointer only if it was stored with exactly
+    /// `expected_deleter`.
+    pub fn hermes__Runtime__GetDataIf(
+        rt: *mut HermesRt,
+        hi: u64,
+        lo: u64,
+        expected_deleter: HermesRuntimeDataDeleter,
+    ) -> *mut c_void;
+
     pub fn hermes__Runtime__HasPendingError(rt: *const HermesRt) -> bool;
+    /// True if the pending error carries a thrown JS value, false if there is
+    /// none or it is a native failure with only a message.
+    pub fn hermes__Runtime__HasPendingErrorValue(rt: *const HermesRt) -> bool;
     /// Returns the pending thrown JS value (owned), or undefined.
     pub fn hermes__Runtime__GetAndClearError(rt: *mut HermesRt) -> HermesValue;
     /// Returns an allocated C string the caller must `hermes__Free`, or null.
@@ -360,6 +507,31 @@ unsafe extern "C" {
         out_len: *mut usize,
     ) -> *mut c_char;
 
+    /// Unpaired surrogates are kept as they are.
+    pub fn hermes__String__CreateFromUtf16(
+        rt: *mut HermesRt,
+        utf16: *const u16,
+        len: usize,
+    ) -> *mut c_void;
+
+    /// Returns an allocated buffer of UTF-16 code units (free with
+    /// `hermes__Free`) and writes its length in code units, or null on
+    /// failure.
+    pub fn hermes__String__ToUtf16Alloc(
+        rt: *mut HermesRt,
+        str: *const c_void,
+        out_len: *mut usize,
+    ) -> *mut u16;
+
+    /// Calls `cb` with the string's characters without copying them, possibly
+    /// in several runs. Returns false on failure.
+    pub fn hermes__String__GetData(
+        rt: *mut HermesRt,
+        str: *const c_void,
+        cb: HermesStringDataCallback,
+        ctx: *mut c_void,
+    ) -> bool;
+
     pub fn hermes__String__StrictEquals(
         rt: *mut HermesRt,
         a: *const c_void,
@@ -388,11 +560,35 @@ unsafe extern "C" {
 
     pub fn hermes__PropNameID__ForSymbol(rt: *mut HermesRt, sym: *const c_void) -> *mut c_void;
 
+    /// Returns a new owned PropNameID naming the same property as the
+    /// borrowed `pni`. Release it with `hermes__PropNameID__Release`.
+    pub fn hermes__PropNameID__Clone(rt: *mut HermesRt, pni: *const c_void) -> *mut c_void;
+
     pub fn hermes__PropNameID__ToUtf8Alloc(
         rt: *mut HermesRt,
         pni: *const c_void,
         out_len: *mut usize,
     ) -> *mut c_char;
+
+    /// UTF-16 twins of the String functions above.
+    pub fn hermes__PropNameID__ForUtf16(
+        rt: *mut HermesRt,
+        utf16: *const u16,
+        len: usize,
+    ) -> *mut c_void;
+
+    pub fn hermes__PropNameID__ToUtf16Alloc(
+        rt: *mut HermesRt,
+        pni: *const c_void,
+        out_len: *mut usize,
+    ) -> *mut u16;
+
+    pub fn hermes__PropNameID__GetData(
+        rt: *mut HermesRt,
+        pni: *const c_void,
+        cb: HermesStringDataCallback,
+        ctx: *mut c_void,
+    ) -> bool;
 
     pub fn hermes__PropNameID__Equals(
         rt: *mut HermesRt,
@@ -610,6 +806,18 @@ unsafe extern "C" {
 
     pub fn hermes__ArrayBuffer__New(rt: *mut HermesRt, size: usize) -> *mut c_void;
 
+    /// Wraps `len` bytes at `data` without copying them. The memory must stay
+    /// valid until `finalizer` is called with `user_data`. `data` may be null
+    /// only if `len` is 0. Returns null on failure, with the finalizer
+    /// already run.
+    pub fn hermes__ArrayBuffer__NewExternal(
+        rt: *mut HermesRt,
+        data: *mut u8,
+        len: usize,
+        finalizer: Option<HermesExternalBufferFinalizer>,
+        user_data: *mut c_void,
+    ) -> *mut c_void;
+
     pub fn hermes__ArrayBuffer__Size(rt: *mut HermesRt, buf: *const c_void) -> usize;
 
     pub fn hermes__ArrayBuffer__Data(rt: *mut HermesRt, buf: *const c_void) -> *mut u8;
@@ -643,6 +851,22 @@ unsafe extern "C" {
     ) -> *mut c_void;
 
     pub fn hermes__Function__IsHostFunction(rt: *mut HermesRt, func: *const c_void) -> bool;
+
+    /// Returns the user_data pointer, or null if `func` is not a host function
+    /// created by `hermes__Function__CreateFromHostFunction` (or its user_data
+    /// is null). Valid for as long as the function object is alive.
+    pub fn hermes__Function__GetHostFunctionData(
+        rt: *mut HermesRt,
+        func: *const c_void,
+    ) -> *mut c_void;
+
+    /// Returns the user_data pointer only if `func` is a host function created
+    /// by `hermes__Function__CreateFromHostFunction` with `expected_callback`.
+    pub fn hermes__Function__GetHostFunctionDataIf(
+        rt: *mut HermesRt,
+        func: *const c_void,
+        expected_callback: HermesHostFunctionCallback,
+    ) -> *mut c_void;
 
     pub fn hermes__Function__Release(pv: *mut c_void);
 
@@ -724,6 +948,15 @@ unsafe extern "C" {
     pub fn hermes__GetBytecodeVersion() -> u32;
     pub fn hermes__PrefetchHermesBytecode(data: *const u8, len: usize);
     pub fn hermes__HermesBytecodeSanityCheck(data: *const u8, len: usize) -> bool;
+    /// Like `hermes__HermesBytecodeSanityCheck`, but also reports why the
+    /// check failed. `*out_msg` is set to a NUL-terminated message (free with
+    /// `hermes__Free`) when the check fails, and to null when it passes or
+    /// when the message could not be allocated.
+    pub fn hermes__HermesBytecodeSanityCheckMsg(
+        data: *const u8,
+        len: usize,
+        out_msg: *mut *mut c_char,
+    ) -> bool;
 
     // Execution time limit
     pub fn hermes__Runtime__WatchTimeLimit(rt: *mut HermesRt, timeout_ms: u32);
@@ -737,9 +970,16 @@ unsafe extern "C" {
 
     // Sampling profiler
     pub fn hermes__EnableSamplingProfiler() -> bool;
+    /// Like `hermes__EnableSamplingProfiler`, but samples at a mean of
+    /// `mean_hz_freq` Hz instead of the default 100. The rate must be finite
+    /// and positive; Hermes does not validate it.
+    pub fn hermes__EnableSamplingProfilerHz(mean_hz_freq: f64) -> bool;
     pub fn hermes__DisableSamplingProfiler();
     /// Returns false if the trace could not be written.
     pub fn hermes__DumpSampledTraceToFile(filename: *const c_char) -> bool;
+    /// Returns the sampled trace of every registered runtime as an allocated
+    /// string (free with `hermes__Free`), or null on failure.
+    pub fn hermes__DumpSampledTraceAlloc(out_len: *mut usize) -> *mut c_char;
 
     // Fatal handler
     pub fn hermes__SetFatalHandler(handler: Option<HermesFatalHandler>);
@@ -759,6 +999,13 @@ unsafe extern "C" {
     // Per-runtime profiling
     pub fn hermes__Runtime__RegisterForProfiling(rt: *mut HermesRt);
     pub fn hermes__Runtime__UnregisterForProfiling(rt: *mut HermesRt);
+    /// Returns this runtime's sampled trace in the format of DevTools'
+    /// `Profiler.stop` as an allocated string (free with `hermes__Free`), or
+    /// null on failure.
+    pub fn hermes__Runtime__SampledTraceToDevToolsJSONAlloc(
+        rt: *mut HermesRt,
+        out_len: *mut usize,
+    ) -> *mut c_char;
 
     // Load bytecode segment
     pub fn hermes__Runtime__LoadSegment(
@@ -775,6 +1022,16 @@ unsafe extern "C" {
     pub fn hermes__BigInt__GetUniqueID(rt: *mut HermesRt, bi: *const c_void) -> u64;
     pub fn hermes__PropNameID__GetUniqueID(rt: *mut HermesRt, pni: *const c_void) -> u64;
     pub fn hermes__Value__GetUniqueID(rt: *mut HermesRt, val: *const HermesValue) -> u64;
+    /// Inverse of `GetUniqueID`. Returns an Object pointer value, or null if
+    /// `id` does not name a live object, or on failure.
+    pub fn hermes__Runtime__GetObjectForID(rt: *mut HermesRt, id: u64) -> *mut c_void;
+
+    /// Bytecode page-access tracking info as an allocated JSON string (free
+    /// with `hermes__Free`), or null on failure.
+    pub fn hermes__Runtime__GetIOTrackingInfoJSONAlloc(
+        rt: *mut HermesRt,
+        out_len: *mut usize,
+    ) -> *mut c_char;
 
     // Reset timezone cache
     pub fn hermes__Runtime__ResetTimezoneCache(rt: *mut HermesRt);
@@ -796,7 +1053,80 @@ unsafe extern "C" {
         user_data: *mut c_void,
     ) -> bool;
 
+    /// `capture_numeric_value` is jsi `HeapSnapshotOptions::captureNumericValue`.
     pub fn hermes__Runtime__CreateSnapshotToFile(
+        rt: *mut HermesRt,
+        path: *const c_char,
+        path_len: usize,
+        capture_numeric_value: bool,
+    ) -> bool;
+
+    /// The statistics recorded when the runtime was configured with
+    /// `gc_should_record_stats`, allocated (free with `hermes__Free`); empty
+    /// when it was not. Null on failure.
+    pub fn hermes__Runtime__GetRecordedGCStatsAlloc(
+        rt: *mut HermesRt,
+        out_len: *mut usize,
+    ) -> *mut c_char;
+
+    /// Like `hermes__Runtime__CreateSnapshotToFile`, streaming the snapshot
+    /// to `cb`.
+    pub fn hermes__Runtime__CreateSnapshotToStream(
+        rt: *mut HermesRt,
+        capture_numeric_value: bool,
+        cb: HermesWriteCallback,
+        user_data: *mut c_void,
+    ) -> bool;
+
+    /// Start heap sampling. Fails while sampling or heap object tracking is
+    /// active.
+    pub fn hermes__Runtime__StartHeapSampling(rt: *mut HermesRt, sampling_interval: usize) -> bool;
+    /// Stop heap sampling and write the profile (JSON) to `cb`. Fails unless
+    /// sampling is active.
+    pub fn hermes__Runtime__StopHeapSampling(
+        rt: *mut HermesRt,
+        cb: HermesWriteCallback,
+        user_data: *mut c_void,
+    ) -> bool;
+
+    /// Start heap object stack-trace tracking. The binding owns `user_data`
+    /// from the moment this is called and runs `finalizer` exactly once.
+    /// Fails while tracking or heap sampling is active.
+    pub fn hermes__Runtime__StartTrackingHeapObjectStackTraces(
+        rt: *mut HermesRt,
+        cb: Option<HermesHeapFragmentCallback>,
+        user_data: *mut c_void,
+        finalizer: Option<HermesHeapFragmentFinalizer>,
+    ) -> bool;
+    /// Stop heap object stack-trace tracking. Fails unless tracking is
+    /// active, or if the callback reported a failure (tracking is stopped
+    /// regardless).
+    pub fn hermes__Runtime__StopTrackingHeapObjectStackTraces(rt: *mut HermesRt) -> bool;
+
+    /// The name of the bridge traffic trace file, allocated (free with
+    /// `hermes__Free`), or null on failure. A plain Hermes runtime always
+    /// fails.
+    pub fn hermes__Runtime__FlushAndDisableBridgeTrafficTraceAlloc(
+        rt: *mut HermesRt,
+        out_len: *mut usize,
+    ) -> *mut c_char;
+
+    /// Fails unless Hermes was built with `HERMESVM_PROFILER_BB`.
+    pub fn hermes__Runtime__WriteBasicBlockProfileTraceToFile(
+        rt: *mut HermesRt,
+        path: *const c_char,
+        path_len: usize,
+    ) -> bool;
+
+    /// Fails unless Hermes was built with `HERMESVM_PROFILER_OPCODE`.
+    pub fn hermes__Runtime__DumpOpcodeStats(
+        rt: *mut HermesRt,
+        cb: HermesWriteCallback,
+        user_data: *mut c_void,
+    ) -> bool;
+
+    /// Always fails: Hermes no longer has an external profiler.
+    pub fn hermes__Runtime__DumpProfilerSymbolsToFile(
         rt: *mut HermesRt,
         path: *const c_char,
         path_len: usize,
@@ -903,6 +1233,14 @@ unsafe extern "C" {
 
     /// Remove the event loop control, if any.
     pub fn hermes__Runtime__ClearEventLoopControl(rt: *mut HermesRt);
+
+    /// Returns the user data of the event loop control the runtime currently
+    /// uses and writes the finalizer it was installed with, or returns null
+    /// (and writes `None`) if there is none.
+    pub fn hermes__Runtime__GetEventLoopControl(
+        rt: *mut HermesRt,
+        out_finalizer: *mut Option<HermesEventLoopControlFinalizer>,
+    ) -> *mut c_void;
 
     /// Run a scheduled task on the runtime that scheduled it. Does not free it.
     pub fn hermes__Task__Run(rt: *mut HermesRt, task: *mut HermesTask) -> bool;

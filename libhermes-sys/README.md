@@ -53,7 +53,7 @@ throws it into JavaScript as a real exception.
 ## API surface
 
 - **Runtime** — create (default/custom config), delete, evaluate JS or bytecode, evaluate with source map, drain microtasks, queue microtask, get global object, parse JSON, description, inspectable, register/unregister for profiling, load segment, reset timezone cache, last thrown exception
-- **RuntimeConfig** — engine defaults via `hermes__RuntimeConfig__Default`; eval, Proxy, Intl, generators, block scoping, HermesInternal, max registers, JIT, async generators, bytecode warmup, randomize memory layout, idle-time GC, GC heap sizes and name, GC stats
+- **RuntimeConfig** — engine defaults via `hermes__RuntimeConfig__Default`; eval, Proxy, Intl, generators, block scoping, HermesInternal, max registers, JIT, async generators, bytecode warmup, randomize memory layout, idle-time GC, async break checks, eval optimization and IR verification, native stack gap, sample profiling, IO tracking, VM experiment flags, JIT recompilation, compilation mode, test262 mode, GC heap sizes and name, GC stats, occupancy target, release-unused hint, young/old generation allocation, GC tripwire
 - **GC** — collect garbage, heap info, heap snapshot (needs the `memory-instrumentation` feature)
 - **Interrupts** — thread-safe interrupt handle, time limits
 - **PreparedJavaScript** — prepare, evaluate, delete
