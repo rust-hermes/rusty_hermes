@@ -877,6 +877,81 @@ fn promises_resolve_after_drain() {
     assert_eq!(rt.eval("out").unwrap().to_rust_string().unwrap(), "got 7");
 }
 
+#[test]
+fn drain_microtasks_bounded_on_empty_queue() {
+    let rt = Runtime::new().unwrap();
+    assert!(rt.drain_microtasks_bounded(0).unwrap());
+    assert!(rt.drain_microtasks_bounded(1).unwrap());
+}
+
+#[test]
+fn drain_microtasks_bounded_hint_is_ignored_by_hermes() {
+    let rt = Runtime::new().unwrap();
+    // Three queued microtasks, plus one that queues another while draining.
+    rt.eval(
+        "var ran = 0;
+         for (var i = 0; i < 3; i++) Promise.resolve().then(() => { ran++ });
+         Promise.resolve().then(() => { ran++ }).then(() => { ran++ });",
+    )
+    .unwrap();
+    assert_eq!(rt.eval("ran").unwrap().as_number(), Some(0.0));
+
+    // Hermes does not implement the hint: a bound of one still runs the whole
+    // queue, including the microtask queued while draining, and reports it
+    // drained.
+    assert!(rt.drain_microtasks_bounded(1).unwrap());
+    assert_eq!(rt.eval("ran").unwrap().as_number(), Some(5.0));
+    assert!(rt.drain_microtasks_bounded(1).unwrap());
+    assert_eq!(rt.eval("ran").unwrap().as_number(), Some(5.0));
+}
+
+#[test]
+fn drain_microtasks_bounded_zero_still_drains() {
+    let rt = Runtime::new().unwrap();
+    rt.eval("var ran = 0; Promise.resolve().then(() => { ran++ });")
+        .unwrap();
+    assert!(rt.drain_microtasks_bounded(0).unwrap());
+    assert_eq!(rt.eval("ran").unwrap().as_number(), Some(1.0));
+}
+
+#[test]
+fn drain_microtasks_bounded_clamps_large_values() {
+    let rt = Runtime::new().unwrap();
+    // Values above i32::MAX must not wrap to a negative hint or fail.
+    for max in [i32::MAX as u32, i32::MAX as u32 + 1, u32::MAX] {
+        rt.eval("var ran = 0; Promise.resolve().then(() => { ran++ });")
+            .unwrap();
+        assert!(rt.drain_microtasks_bounded(max).unwrap(), "{max}");
+        assert_eq!(rt.eval("ran").unwrap().as_number(), Some(1.0), "{max}");
+    }
+}
+
+#[test]
+fn drain_microtasks_bounded_stops_on_throwing_microtask() {
+    let rt = Runtime::new().unwrap();
+    rt.eval("var ran = 0;").unwrap();
+    let throws: Function = rt
+        .eval("(function() { throw new Error('boom'); })")
+        .unwrap()
+        .into_function()
+        .unwrap();
+    let counts: Function = rt
+        .eval("(function() { ran++; })")
+        .unwrap()
+        .into_function()
+        .unwrap();
+    rt.queue_microtask(&throws).unwrap();
+    rt.queue_microtask(&counts).unwrap();
+
+    // The throwing microtask is discarded and the rest stay queued.
+    let err = rt.drain_microtasks_bounded(10).unwrap_err();
+    assert!(err.to_string().contains("boom"), "unexpected error: {err}");
+    assert_eq!(rt.eval("ran").unwrap().as_number(), Some(0.0));
+
+    assert!(rt.drain_microtasks_bounded(10).unwrap());
+    assert_eq!(rt.eval("ran").unwrap().as_number(), Some(1.0));
+}
+
 // =============================================================================
 // Hermes-specific
 // =============================================================================

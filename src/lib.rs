@@ -474,7 +474,37 @@ impl Runtime {
 
     /// Drain the microtask queue. Returns `true` if fully drained.
     pub fn drain_microtasks(&self) -> Result<bool> {
-        let rc = unsafe { hermes__Runtime__DrainMicrotasks(self.raw, -1) };
+        self.drain_microtasks_with_hint(-1)
+    }
+
+    /// Drain the microtask queue, asking the engine to run at most `max`
+    /// microtasks (JSI's `drainMicrotasks(maxMicrotasksHint)`).
+    ///
+    /// Returns `true` if the queue is fully drained and `false` if there is
+    /// more work to do, so a host can loop on it to implement a bounded
+    /// microtask checkpoint.
+    ///
+    /// `max` is only a hint, and **Hermes currently ignores it**: every call
+    /// runs the queue until it is empty, including microtasks queued while
+    /// draining, and then returns `true`. This method therefore behaves
+    /// exactly like [`drain_microtasks`](Self::drain_microtasks) today; it
+    /// exists for JSI parity and will start to bound execution if Hermes
+    /// implements the hint. Do not rely on it to interrupt a microtask loop
+    /// that never ends; use [`watch_time_limit`](Self::watch_time_limit) or an
+    /// [`InterruptHandle`] for that.
+    ///
+    /// Draining stops early only when a microtask throws: the error is
+    /// returned, the throwing microtask is discarded and the rest stay queued
+    /// for the next call.
+    ///
+    /// Values above `i32::MAX` are clamped to `i32::MAX`, because the hint is
+    /// a C `int` and negative values mean "unbounded".
+    pub fn drain_microtasks_bounded(&self, max: u32) -> Result<bool> {
+        self.drain_microtasks_with_hint(i32::try_from(max).unwrap_or(i32::MAX))
+    }
+
+    fn drain_microtasks_with_hint(&self, max_hint: i32) -> Result<bool> {
+        let rc = unsafe { hermes__Runtime__DrainMicrotasks(self.raw, max_hint) };
         check_error(self.raw)?;
         Ok(rc == 1)
     }
