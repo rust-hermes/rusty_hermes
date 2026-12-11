@@ -72,7 +72,7 @@ pub use prepared_js::PreparedJavaScript;
 pub use promise::PromiseRejectionTracker;
 pub use propnameid::PropNameId;
 pub use rusty_hermes_macros::{FromJs, IntoJs, hermes_op};
-pub use string::JsString;
+pub use string::{JsString, StringData};
 pub use symbol::Symbol;
 pub use typed_array::{TypedArray, Uint8Array};
 pub use value::{Value, ValueKind};
