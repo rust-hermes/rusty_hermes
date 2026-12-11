@@ -4,7 +4,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rusty_hermes::{
-    Array, ArrayBuffer, CompilationMode, Error, EventLoopControl, Function, HostObject, JsErrorKind, JsString, Object, PropNameId, ReleaseUnused, Runtime, RuntimeConfig, Task, Uint8Array, Value, hermes_op,
+    Array, ArrayBuffer, CompilationMode, Error, EventLoopControl, Function, HostObject,
+    JsErrorKind, JsString, Object, PropNameId, ReleaseUnused, Runtime, RuntimeConfig, Task,
+    Uint8Array, Value, hermes_op,
 };
 
 // -- errors -------------------------------------------------------------------
