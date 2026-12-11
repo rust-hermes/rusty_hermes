@@ -186,7 +186,7 @@ fn main() {
 struct WasiSdk {
     /// Root of the SDK (`WASI_SDK_PATH`).
     path: PathBuf,
-    /// The SDK's name for the target, such as `wasm32-wasip2`: the sysroot's
+    /// The SDK's name for the target, such as `wasm32-wasip3`: the sysroot's
     /// library subdirectory and the prefix of its compiler drivers.
     triple: String,
     /// `p1`, `p2` or `p3`: selects the SDK's CMake toolchain file.
