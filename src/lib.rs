@@ -512,6 +512,25 @@ impl Runtime {
 
     /// Pre-compile JavaScript for later evaluation.
     pub fn prepare_javascript(&self, code: &str, url: &str) -> Result<PreparedJavaScript> {
+        self.prepare_javascript_bytes(code.as_bytes(), url)
+    }
+
+    /// Prepare JavaScript source or Hermes bytecode from raw bytes for later
+    /// evaluation.
+    ///
+    /// Hermes detects bytecode automatically (see
+    /// [`is_hermes_bytecode`](Self::is_hermes_bytecode)). Source is compiled
+    /// here; bytecode is kept as is, after the same check as
+    /// [`bytecode_sanity_check`](Self::bytecode_sanity_check), so a buffer of
+    /// the wrong bytecode version or a truncated one is an error. That check
+    /// covers the file header only: like [`eval_bytes`](Self::eval_bytes),
+    /// this trusts the rest of a bytecode file, so only pass bytecode from a
+    /// trusted compiler.
+    ///
+    /// `code` is copied, so it needs no particular alignment and does not
+    /// have to outlive the call. The result can be evaluated any number of
+    /// times, on this runtime or on another one.
+    pub fn prepare_javascript_bytes(&self, code: &[u8], url: &str) -> Result<PreparedJavaScript> {
         let raw = unsafe {
             hermes__Runtime__PrepareJavaScript(
                 self.raw,

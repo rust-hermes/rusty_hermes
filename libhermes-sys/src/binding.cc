@@ -1817,6 +1817,8 @@ void* hermes__Object__GetNativeStateIf(
 // PreparedJavaScript
 // ---------------------------------------------------------------------------
 
+static facebook::hermes::IHermesRootAPI* getRootAPI();
+
 HermesPreparedJs* hermes__Runtime__PrepareJavaScript(
     HermesRt* hrt,
     const uint8_t* data,
@@ -1827,6 +1829,16 @@ HermesPreparedJs* hermes__Runtime__PrepareJavaScript(
   std::string source_url(url, url_len);
   auto buf = std::make_shared<jsi::StringBuffer>(
       std::string(reinterpret_cast<const char*>(data), len));
+  // Hermes stores a bytecode buffer as is and only validates it when the
+  // script is evaluated. Check it here, so that a bad buffer is reported by
+  // the call that supplied it. The copy above is aligned for bytecode.
+  if (getRootAPI()->isHermesBytecode(buf->data(), buf->size())) {
+    std::string error;
+    if (!getRootAPI()->hermesBytecodeSanityCheck(
+            buf->data(), buf->size(), &error)) {
+      throw jsi::JSINativeException("Invalid Hermes bytecode: " + error);
+    }
+  }
   auto prepared = hrt->runtime->prepareJavaScript(buf, std::move(source_url));
   auto result = new HermesPreparedJs();
   result->prepared = std::move(prepared);
