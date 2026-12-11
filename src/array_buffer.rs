@@ -18,7 +18,9 @@ use crate::{Runtime, handle_result};
 /// [`ArrayBuffer::from_vec`], [`ArrayBuffer::from_boxed`] or
 /// [`ArrayBuffer::from_raw_parts`]: the engine does not copy it, so from then
 /// on it is shared with JavaScript and is only reachable from Rust as
-/// `Cell`s, through [`ArrayBuffer::data`] and [`MutableBuffer::data`].
+/// `Cell`s, through [`MutableBuffer::data`] (or the unsafe
+/// [`ArrayBuffer::data`]), and by copying with [`ArrayBuffer::read`] and
+/// [`ArrayBuffer::write`].
 pub struct ArrayBuffer<'rt> {
     pub(crate) pv: *mut c_void,
     pub(crate) rt: &'rt Runtime,
@@ -37,6 +39,17 @@ fn cell_slice<'a>(ptr: *mut u8, len: usize) -> &'a [Cell<u8>] {
 
 fn copy_out(cells: &[Cell<u8>]) -> Vec<u8> {
     cells.iter().map(Cell::get).collect()
+}
+
+fn read_out(cells: &[Cell<u8>], offset: usize, out: &mut [u8]) -> Result<()> {
+    let end = offset
+        .checked_add(out.len())
+        .filter(|&end| end <= cells.len())
+        .ok_or_else(|| Error::RuntimeError("read is outside the buffer".into()))?;
+    for (byte, cell) in out.iter_mut().zip(&cells[offset..end]) {
+        *byte = cell.get();
+    }
+    Ok(())
 }
 
 fn write_in(cells: &[Cell<u8>], offset: usize, bytes: &[u8]) -> Result<()> {
@@ -60,7 +73,19 @@ unsafe extern "C" fn drop_boxed_vec(user_data: *mut c_void) {
 
 impl<'rt> ArrayBuffer<'rt> {
     /// Create a new zero-filled `ArrayBuffer` with the given size in bytes.
+    ///
+    /// Fails with a `RangeError` if `size` is more than `u32::MAX`, the
+    /// largest `ArrayBuffer` Hermes supports.
     pub fn new(rt: &'rt Runtime, size: usize) -> Result<Self> {
+        // Hermes stores the length as `uint32_t` and would truncate it.
+        // Checked here as well as in the binding so that nothing is
+        // allocated first.
+        if u32::try_from(size).is_err() {
+            return Err(Error::js_named(
+                "RangeError",
+                format!("ArrayBuffer size {size} is larger than the 4 GiB Hermes supports"),
+            ));
+        }
         let pv = unsafe { hermes__ArrayBuffer__New(rt.raw, size) };
         Ok(ArrayBuffer {
             pv: handle_result(rt, pv, "ArrayBuffer::new")?,
@@ -81,7 +106,8 @@ impl<'rt> ArrayBuffer<'rt> {
     ///
     /// The buffer has `bytes.len()` bytes; spare capacity is kept allocated
     /// but never exposed. JavaScript and Rust share the memory from here on,
-    /// so Rust reads and writes it as `Cell`s through [`data`](Self::data).
+    /// so Rust reads and writes it by copying ([`read`](Self::read),
+    /// [`write`](Self::write)) or as `Cell`s through a [`MutableBuffer`].
     ///
     /// Fails if `bytes` is longer than `u32::MAX` bytes, the largest
     /// `ArrayBuffer` Hermes supports.
@@ -180,21 +206,48 @@ impl<'rt> ArrayBuffer<'rt> {
         }))
     }
 
-    /// The bytes of the buffer. JavaScript may write to them while the
-    /// runtime runs, which is why they are `Cell`s. Empty if detached.
-    pub fn data(&self) -> &[Cell<u8>] {
+    /// The bytes of the buffer, in place. JavaScript may write to them while
+    /// the runtime runs, which is why they are `Cell`s. Empty if detached.
+    ///
+    /// Prefer the safe accessors: [`to_vec`](Self::to_vec),
+    /// [`read`](Self::read) and [`write`](Self::write) copy without ever
+    /// exposing the storage, and a [`MutableBuffer`] from
+    /// [`try_get_mutable_buffer`](Self::try_get_mutable_buffer) keeps the
+    /// bytes alive by itself, so its [`data`](MutableBuffer::data) is safe.
+    ///
+    /// # Safety
+    /// The slice points into storage the engine frees when the buffer is
+    /// detached, and nothing ties the two together. While the slice is in
+    /// use, nothing may detach or transfer this buffer: no
+    /// `ArrayBuffer.prototype.transfer`, no structured-clone transfer, no
+    /// `HermesInternal.detachArrayBuffer`. In practice, do not run JavaScript
+    /// you do not control (evaluating code, calling functions, getters,
+    /// proxies, draining microtasks) while holding it.
+    pub unsafe fn data(&self) -> &[Cell<u8>] {
+        self.bytes()
+    }
+
+    /// The bytes, for use within one method of this crate that does not run
+    /// JavaScript before it lets go of them.
+    pub(crate) fn bytes(&self) -> &[Cell<u8>] {
         let ptr = unsafe { hermes__ArrayBuffer__Data(self.rt.raw, self.pv) };
         cell_slice(ptr, self.size())
     }
 
     /// Copy the bytes out.
     pub fn to_vec(&self) -> Vec<u8> {
-        copy_out(self.data())
+        copy_out(self.bytes())
+    }
+
+    /// Copy `out.len()` bytes of the buffer, starting at `offset`, into
+    /// `out`.
+    pub fn read(&self, offset: usize, out: &mut [u8]) -> Result<()> {
+        read_out(self.bytes(), offset, out)
     }
 
     /// Copy `bytes` into the buffer at `offset`.
     pub fn write(&self, offset: usize, bytes: &[u8]) -> Result<()> {
-        write_in(self.data(), offset, bytes)
+        write_in(self.bytes(), offset, bytes)
     }
 }
 
@@ -219,7 +272,9 @@ impl MutableBuffer {
         unsafe { hermes__MutableBuffer__Size(self.raw) }
     }
 
-    /// The bytes, as `Cell`s because JavaScript can write to them.
+    /// The bytes, as `Cell`s because JavaScript can write to them. Unlike
+    /// [`ArrayBuffer::data`] this is safe: the `MutableBuffer` keeps the
+    /// memory alive even if the `ArrayBuffer` is detached or collected.
     pub fn data(&self) -> &[Cell<u8>] {
         let ptr = unsafe { hermes__MutableBuffer__Data(self.raw) };
         cell_slice(ptr, self.size())
@@ -228,6 +283,12 @@ impl MutableBuffer {
     /// Copy the bytes out.
     pub fn to_vec(&self) -> Vec<u8> {
         copy_out(self.data())
+    }
+
+    /// Copy `out.len()` bytes of the buffer, starting at `offset`, into
+    /// `out`.
+    pub fn read(&self, offset: usize, out: &mut [u8]) -> Result<()> {
+        read_out(self.data(), offset, out)
     }
 
     /// Copy `bytes` into the buffer at `offset`.

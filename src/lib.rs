@@ -47,6 +47,7 @@ mod array;
 mod array_buffer;
 mod bigint;
 mod convert;
+mod deferred;
 mod error;
 mod event_loop;
 mod function;
@@ -793,6 +794,7 @@ impl Runtime {
                 url.len(),
             )
         };
+        deferred::drain(self.raw);
         check_error(self.raw)?;
         Ok(unsafe { Value::from_raw(self, raw) })
     }
@@ -839,6 +841,7 @@ impl Runtime {
 
     fn drain_microtasks_with_hint(&self, max_hint: i32) -> Result<bool> {
         let rc = unsafe { hermes__Runtime__DrainMicrotasks(self.raw, max_hint) };
+        deferred::drain(self.raw);
         check_error(self.raw)?;
         Ok(rc == 1)
     }
@@ -914,6 +917,7 @@ impl Runtime {
     /// Evaluate a previously prepared script.
     pub fn evaluate_prepared_javascript(&self, prepared: &PreparedJavaScript) -> Result<Value<'_>> {
         let raw = unsafe { hermes__Runtime__EvaluatePreparedJavaScript(self.raw, prepared.raw) };
+        deferred::drain(self.raw);
         check_error(self.raw)?;
         Ok(unsafe { Value::from_raw(self, raw) })
     }
@@ -1092,6 +1096,8 @@ impl Runtime {
         let ok = unsafe {
             hermes__Runtime__CollectGarbage(self.raw, cause.as_ptr().cast(), cause.len())
         };
+        // Drop what the collector's thread could not drop itself.
+        deferred::drain(self.raw);
         if !ok {
             check_error(self.raw)?;
         }
@@ -1321,6 +1327,8 @@ impl Runtime {
 impl Drop for Runtime {
     fn drop(&mut self) {
         unsafe { hermes__Runtime__Delete(self.raw) }
+        // Every finalizer has run; drop what was left for this thread.
+        deferred::retire(self.raw);
     }
 }
 

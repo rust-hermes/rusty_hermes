@@ -583,8 +583,10 @@ fn array_buffer_create() {
     assert_eq!(buf.size(), 16);
 
     buf.write(0, &[0xAA, 0xBB]).unwrap();
-    assert_eq!(buf.data()[0].get(), 0xAA);
-    assert_eq!(buf.data()[1].get(), 0xBB);
+    let mut first = [0u8; 2];
+    buf.read(0, &mut first).unwrap();
+    assert_eq!(first, [0xAA, 0xBB]);
+    assert!(buf.read(15, &mut first).is_err());
     assert_eq!(&buf.to_vec()[..2], &[0xAA, 0xBB]);
 
     // Out-of-range writes are errors, not memory corruption.
