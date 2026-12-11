@@ -24,6 +24,10 @@ hermes-debug = []
 intl = []
 # Build Hermes with memory instrumentation, required for heap snapshots.
 memory-instrumentation = []
+# Build Hermes and the binding with `JSI_UNSTABLE`, which compiles in JSI's
+# unstable interfaces (structured clone through `jsi::ISerialization`). The
+# engine then also installs its experimental `Worker` global.
+jsi-unstable = []
 
 [dependencies]
 

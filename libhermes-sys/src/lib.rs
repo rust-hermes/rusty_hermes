@@ -908,3 +908,57 @@ unsafe extern "C" {
     pub fn hermes__Task__Run(rt: *mut HermesRt, task: *mut HermesTask) -> bool;
     pub fn hermes__Task__Delete(task: *mut HermesTask);
 }
+
+// ---------------------------------------------------------------------------
+// Structured clone (jsi::ISerialization, unstable)
+// ---------------------------------------------------------------------------
+
+/// Opaque handle to a `jsi::Serialized`. It is not tied to the runtime that
+/// made it, and may be deleted, or deserialized into another Hermes runtime,
+/// on any thread.
+#[cfg(feature = "jsi-unstable")]
+#[repr(C)]
+pub struct HermesSerialized {
+    _private: [u8; 0],
+}
+
+#[cfg(feature = "jsi-unstable")]
+unsafe extern "C" {
+    /// Structured-clone `val`. The result can be deserialized any number of
+    /// times with `hermes__Runtime__Deserialize`. Returns null on failure.
+    pub fn hermes__Runtime__Serialize(
+        rt: *mut HermesRt,
+        val: *const HermesValue,
+    ) -> *mut HermesSerialized;
+
+    /// Fails for a handle made by `hermes__Runtime__SerializeWithTransfer`.
+    pub fn hermes__Runtime__Deserialize(
+        rt: *mut HermesRt,
+        serialized: *const HermesSerialized,
+    ) -> HermesValue;
+
+    /// Like `hermes__Runtime__Serialize`, but moves the ArrayBuffers in the
+    /// Array `transfer_list` into the result, detaching them in this runtime.
+    /// Fails if a `HermesMutableBuffer` handle of one of them is alive. The
+    /// result can be deserialized once, with
+    /// `hermes__Runtime__DeserializeWithTransfer`.
+    pub fn hermes__Runtime__SerializeWithTransfer(
+        rt: *mut HermesRt,
+        val: *const HermesValue,
+        transfer_list: *const c_void,
+    ) -> *mut HermesSerialized;
+
+    /// Returns an Array PointerValue holding the value followed by the
+    /// transferred ArrayBuffers, or null on failure. Either way the content
+    /// of `serialized` is consumed; the handle must still be deleted. Fails
+    /// for a handle made by `hermes__Runtime__Serialize`.
+    pub fn hermes__Runtime__DeserializeWithTransfer(
+        rt: *mut HermesRt,
+        serialized: *mut HermesSerialized,
+    ) -> *mut c_void;
+
+    /// True for a handle made by `hermes__Runtime__SerializeWithTransfer`.
+    pub fn hermes__Serialized__IsTransfer(serialized: *const HermesSerialized) -> bool;
+
+    pub fn hermes__Serialized__Delete(serialized: *mut HermesSerialized);
+}

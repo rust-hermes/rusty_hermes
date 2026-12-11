@@ -21,6 +21,9 @@ hermes-debug = ["libhermes-sys/hermes-debug"]
 intl = ["libhermes-sys/intl"]
 # Required for `Runtime::create_heap_snapshot`.
 memory-instrumentation = ["libhermes-sys/memory-instrumentation"]
+# Unstable JSI APIs: structured clone between runtimes (`Runtime::serialize`).
+# Upstream may change them, and the engine also gains a `Worker` global.
+jsi-unstable = ["libhermes-sys/jsi-unstable"]
 
 [dependencies]
 libhermes-sys = { path = "libhermes-sys", version = "0.5.0" }

@@ -206,6 +206,14 @@ and is always built optimized, even in `cargo build` debug profiles. Set
 assertions. The `intl` feature enables ECMA-402 `Intl` on Apple platforms,
 which are the only ones Hermes ships a native Intl backend for.
 
+The `jsi-unstable` feature builds the engine with `JSI_UNSTABLE` and adds
+structured clone between runtimes: `Runtime::serialize` copies a value into a
+`Serialized` that can be sent to another thread and deserialized into another
+runtime, and `Runtime::serialize_with_transfer` moves `ArrayBuffer`s instead
+of copying them. Upstream may still change these interfaces, so the API is
+unstable. With the feature on, the engine also installs its experimental
+`Worker` global.
+
 ## WebAssembly
 
 The crate builds for `wasm32-wasip2` and runs under [wasmtime](https://wasmtime.dev)
