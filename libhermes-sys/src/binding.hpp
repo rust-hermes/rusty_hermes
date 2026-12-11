@@ -306,6 +306,9 @@ void* hermes__PropNameID__ForUtf8(
     size_t len);
 void* hermes__PropNameID__ForString(HermesRt* rt, const void* str);
 void* hermes__PropNameID__ForSymbol(HermesRt* rt, const void* sym);
+// Returns a new owned PropNameID naming the same property as the borrowed
+// `pni`. Release it with hermes__PropNameID__Release.
+void* hermes__PropNameID__Clone(HermesRt* rt, const void* pni);
 
 char* hermes__PropNameID__ToUtf8Alloc(
     HermesRt* rt,

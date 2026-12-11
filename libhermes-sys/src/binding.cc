@@ -1028,6 +1028,14 @@ void* hermes__PropNameID__ForSymbol(HermesRt* hrt, const void* sym) {
   HERMES_CATCH_PTR(hrt)
 }
 
+void* hermes__PropNameID__Clone(HermesRt* hrt, const void* pni) {
+  HERMES_TRY
+  Borrowed<jsi::PropNameID> p(pni);
+  jsi::PropNameID copy(rt(hrt), p.get());
+  return steal_pointer(std::move(copy));
+  HERMES_CATCH_PTR(hrt)
+}
+
 char* hermes__PropNameID__ToUtf8Alloc(
     HermesRt* hrt,
     const void* pni,
