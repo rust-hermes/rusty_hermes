@@ -19,7 +19,7 @@ default = []
 hermes-debug = ["libhermes-sys/hermes-debug"]
 # Enable ECMA-402 Intl where the engine supports it (Apple platforms).
 intl = ["libhermes-sys/intl"]
-# Required for `Runtime::create_heap_snapshot`.
+# Required for heap snapshots, heap sampling and heap object tracking.
 memory-instrumentation = ["libhermes-sys/memory-instrumentation"]
 
 [dependencies]

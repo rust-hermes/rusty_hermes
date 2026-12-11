@@ -221,6 +221,41 @@ pub type HermesEventLoopControlFinalizer = unsafe extern "C" fn(user_data: *mut 
 pub type HermesHeapInfoCallback =
     unsafe extern "C" fn(key: *const c_char, key_len: usize, value: i64, user_data: *mut c_void);
 
+/// Output sink for the instrumentation calls that write to a `std::ostream`.
+/// Invoked zero or more times with consecutive chunks of the output. Returns
+/// `false` to report a failure: the callback is not invoked again and the
+/// call it was passed to fails.
+pub type HermesWriteCallback =
+    unsafe extern "C" fn(data: *const c_char, len: usize, user_data: *mut c_void) -> bool;
+
+/// One entry of a heap object tracking update (jsi `HeapStatsUpdate`): the
+/// index of a fragment (all objects allocated within one time slice), the
+/// number of objects in it and the number of bytes they use.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HermesHeapStatsUpdate {
+    pub fragment_index: u64,
+    pub num_objects: u64,
+    pub num_bytes: u64,
+}
+
+/// Heap object tracking callback: invoked on the runtime's thread, while the
+/// engine is in the middle of an allocation, so it must not call back into
+/// the runtime. `stats` is borrowed for the duration of the call. Returns
+/// `false` to report a failure: the callback is not invoked again and
+/// [`hermes__Runtime__StopTrackingHeapObjectStackTraces`] fails.
+pub type HermesHeapFragmentCallback = unsafe extern "C" fn(
+    last_seen_object_id: u64,
+    timestamp_us: u64,
+    stats: *const HermesHeapStatsUpdate,
+    stats_len: usize,
+    user_data: *mut c_void,
+) -> bool;
+
+/// Same ownership rule as [`HermesHostFunctionFinalizer`]: runs exactly once,
+/// when tracking stops, when the runtime is destroyed, or when starting fails.
+pub type HermesHeapFragmentFinalizer = unsafe extern "C" fn(user_data: *mut c_void);
+
 unsafe extern "C" {
     // -----------------------------------------------------------------------
     // Memory helpers
@@ -796,7 +831,80 @@ unsafe extern "C" {
         user_data: *mut c_void,
     ) -> bool;
 
+    /// `capture_numeric_value` is jsi `HeapSnapshotOptions::captureNumericValue`.
     pub fn hermes__Runtime__CreateSnapshotToFile(
+        rt: *mut HermesRt,
+        path: *const c_char,
+        path_len: usize,
+        capture_numeric_value: bool,
+    ) -> bool;
+
+    /// The statistics recorded when the runtime was configured with
+    /// `gc_should_record_stats`, allocated (free with `hermes__Free`); empty
+    /// when it was not. Null on failure.
+    pub fn hermes__Runtime__GetRecordedGCStatsAlloc(
+        rt: *mut HermesRt,
+        out_len: *mut usize,
+    ) -> *mut c_char;
+
+    /// Like `hermes__Runtime__CreateSnapshotToFile`, streaming the snapshot
+    /// to `cb`.
+    pub fn hermes__Runtime__CreateSnapshotToStream(
+        rt: *mut HermesRt,
+        capture_numeric_value: bool,
+        cb: HermesWriteCallback,
+        user_data: *mut c_void,
+    ) -> bool;
+
+    /// Start heap sampling. Fails while sampling or heap object tracking is
+    /// active.
+    pub fn hermes__Runtime__StartHeapSampling(rt: *mut HermesRt, sampling_interval: usize) -> bool;
+    /// Stop heap sampling and write the profile (JSON) to `cb`. Fails unless
+    /// sampling is active.
+    pub fn hermes__Runtime__StopHeapSampling(
+        rt: *mut HermesRt,
+        cb: HermesWriteCallback,
+        user_data: *mut c_void,
+    ) -> bool;
+
+    /// Start heap object stack-trace tracking. The binding owns `user_data`
+    /// from the moment this is called and runs `finalizer` exactly once.
+    /// Fails while tracking or heap sampling is active.
+    pub fn hermes__Runtime__StartTrackingHeapObjectStackTraces(
+        rt: *mut HermesRt,
+        cb: Option<HermesHeapFragmentCallback>,
+        user_data: *mut c_void,
+        finalizer: Option<HermesHeapFragmentFinalizer>,
+    ) -> bool;
+    /// Stop heap object stack-trace tracking. Fails unless tracking is
+    /// active, or if the callback reported a failure (tracking is stopped
+    /// regardless).
+    pub fn hermes__Runtime__StopTrackingHeapObjectStackTraces(rt: *mut HermesRt) -> bool;
+
+    /// The name of the bridge traffic trace file, allocated (free with
+    /// `hermes__Free`), or null on failure. A plain Hermes runtime always
+    /// fails.
+    pub fn hermes__Runtime__FlushAndDisableBridgeTrafficTraceAlloc(
+        rt: *mut HermesRt,
+        out_len: *mut usize,
+    ) -> *mut c_char;
+
+    /// Fails unless Hermes was built with `HERMESVM_PROFILER_BB`.
+    pub fn hermes__Runtime__WriteBasicBlockProfileTraceToFile(
+        rt: *mut HermesRt,
+        path: *const c_char,
+        path_len: usize,
+    ) -> bool;
+
+    /// Fails unless Hermes was built with `HERMESVM_PROFILER_OPCODE`.
+    pub fn hermes__Runtime__DumpOpcodeStats(
+        rt: *mut HermesRt,
+        cb: HermesWriteCallback,
+        user_data: *mut c_void,
+    ) -> bool;
+
+    /// Always fails: Hermes no longer has an external profiler.
+    pub fn hermes__Runtime__DumpProfilerSymbolsToFile(
         rt: *mut HermesRt,
         path: *const c_char,
         path_len: usize,

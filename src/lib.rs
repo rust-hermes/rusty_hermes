@@ -48,6 +48,7 @@ mod convert;
 mod error;
 mod event_loop;
 mod function;
+mod instrumentation;
 mod object;
 mod persistent;
 mod prepared_js;
@@ -66,6 +67,7 @@ pub use convert::{FromJs, IntoJs};
 pub use error::{Error, JsErrorKind, Result};
 pub use event_loop::{EventLoopControl, Task};
 pub use function::{Function, HostFn};
+pub use instrumentation::{HeapSnapshotOptions, HeapStatsUpdate};
 pub use object::{HostObject, Object};
 pub use persistent::Persistent;
 pub use prepared_js::PreparedJavaScript;
@@ -378,7 +380,8 @@ impl RuntimeConfigBuilder {
         self
     }
 
-    /// Record GC statistics (see [`Runtime::heap_info`]). Default: `false`.
+    /// Record GC statistics, to be read with [`Runtime::recorded_gc_stats`].
+    /// Default: `false`.
     pub fn record_gc_stats(mut self, v: bool) -> Self {
         self.0.raw.gc_should_record_stats = v;
         self
@@ -688,14 +691,12 @@ impl Runtime {
     }
 
     /// Write a heap snapshot (Chrome `.heapsnapshot` format) to `path`.
+    ///
+    /// Requires the `memory-instrumentation` feature; fails without it. See
+    /// also [`create_heap_snapshot_with_options`](Self::create_heap_snapshot_with_options)
+    /// and [`write_heap_snapshot`](Self::write_heap_snapshot).
     pub fn create_heap_snapshot(&self, path: &str) -> Result<()> {
-        let ok = unsafe {
-            hermes__Runtime__CreateSnapshotToFile(self.raw, path.as_ptr().cast(), path.len())
-        };
-        if !ok {
-            check_error(self.raw)?;
-        }
-        Ok(())
+        self.create_heap_snapshot_with_options(path, HeapSnapshotOptions::default())
     }
 
     // -- static helpers -----------------------------------------------------------
