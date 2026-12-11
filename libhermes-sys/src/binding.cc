@@ -1385,6 +1385,51 @@ struct HostFunctionClosure {
   }
 };
 
+// The callable stored in the jsi::HostFunctionType. A named type (rather
+// than a lambda) so that `getHostFunction(...).target<HostFunctionThunk>()`
+// recognises host functions created by this binding and recovers the closure.
+struct HostFunctionThunk {
+  std::shared_ptr<HostFunctionClosure> closure;
+
+  jsi::Value operator()(
+      jsi::Runtime& runtime,
+      const jsi::Value& thisVal,
+      const jsi::Value* args,
+      size_t count) const {
+    HermesRt* owner = closure->hrt;
+    // Borrow this/args (no ownership transfer).
+    HermesValue c_this = borrow_value(thisVal);
+    std::vector<HermesValue> c_args(count);
+    for (size_t i = 0; i < count; ++i) {
+      c_args[i] = borrow_value(args[i]);
+    }
+
+    HermesValue c_result = closure->callback(
+        owner, &c_this, c_args.data(), count, closure->user_data);
+
+    // An error set by the callback becomes a real JS exception.
+    if (owner->hasPendingError()) {
+      release_c_value(c_result);
+      throw_pending(owner, runtime);
+    }
+
+    // The C callback returns an OWNED HermesValue — transfer ownership
+    // into the jsi::Value.
+    return owned_c_to_jsi(c_result);
+  }
+};
+
+// Returns the closure behind `func` if it is a host function created by
+// hermes__Function__CreateFromHostFunction, or nullptr for anything else
+// (JS functions, bound functions, host functions made by other C++ code).
+static const HostFunctionClosure* host_function_closure(
+    HermesRt* hrt, const jsi::Function& func) {
+  if (!func.isHostFunction(rt(hrt))) return nullptr;
+  const HostFunctionThunk* thunk =
+      func.getHostFunction(rt(hrt)).target<HostFunctionThunk>();
+  return thunk ? thunk->closure.get() : nullptr;
+}
+
 struct HermesValue hermes__Function__Call(
     HermesRt* hrt,
     const void* func,
@@ -1467,32 +1512,7 @@ void* hermes__Function__CreateFromHostFunction(
       rt(hrt),
       pni.get(),
       param_count,
-      [closure](
-          jsi::Runtime& runtime,
-          const jsi::Value& thisVal,
-          const jsi::Value* args,
-          size_t count) -> jsi::Value {
-        HermesRt* owner = closure->hrt;
-        // Borrow this/args (no ownership transfer).
-        HermesValue c_this = borrow_value(thisVal);
-        std::vector<HermesValue> c_args(count);
-        for (size_t i = 0; i < count; ++i) {
-          c_args[i] = borrow_value(args[i]);
-        }
-
-        HermesValue c_result = closure->callback(
-            owner, &c_this, c_args.data(), count, closure->user_data);
-
-        // An error set by the callback becomes a real JS exception.
-        if (owner->hasPendingError()) {
-          release_c_value(c_result);
-          throw_pending(owner, runtime);
-        }
-
-        // The C callback returns an OWNED HermesValue — transfer ownership
-        // into the jsi::Value.
-        return owned_c_to_jsi(c_result);
-      });
+      HostFunctionThunk{closure});
 
   return steal_pointer(std::move(func));
   HERMES_CATCH_PTR(hrt)
@@ -1503,6 +1523,26 @@ bool hermes__Function__IsHostFunction(HermesRt* hrt, const void* func) {
   Borrowed<jsi::Function> f(func);
   return f.get().isHostFunction(rt(hrt));
   HERMES_CATCH_BOOL(hrt)
+}
+
+void* hermes__Function__GetHostFunctionData(HermesRt* hrt, const void* func) {
+  HERMES_TRY
+  Borrowed<jsi::Function> f(func);
+  const HostFunctionClosure* closure = host_function_closure(hrt, f.get());
+  return closure ? closure->user_data : nullptr;
+  HERMES_CATCH_PTR(hrt)
+}
+
+void* hermes__Function__GetHostFunctionDataIf(
+    HermesRt* hrt,
+    const void* func,
+    HermesHostFunctionCallback expected_callback) {
+  HERMES_TRY
+  Borrowed<jsi::Function> f(func);
+  const HostFunctionClosure* closure = host_function_closure(hrt, f.get());
+  if (!closure || closure->callback != expected_callback) return nullptr;
+  return closure->user_data;
+  HERMES_CATCH_PTR(hrt)
 }
 
 void hermes__Function__Release(void* pv) {

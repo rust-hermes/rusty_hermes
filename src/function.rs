@@ -1,5 +1,6 @@
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
+use std::ptr::NonNull;
 
 use libhermes_sys::*;
 
@@ -245,6 +246,60 @@ impl<'rt> Function<'rt> {
 
     pub fn is_host_function(&self) -> bool {
         unsafe { hermes__Function__IsHostFunction(self.rt.raw, self.pv) }
+    }
+
+    /// Borrow the Rust closure behind this function, if it was created with
+    /// [`from_closure`](Self::from_closure).
+    ///
+    /// Returns `None` for everything else: JavaScript functions, bound
+    /// functions and proxies (also when they wrap a closure), `#[hermes_op]`
+    /// functions, functions made with
+    /// [`from_raw_callback`](Self::from_raw_callback), and the constructor
+    /// returned by [`from_constructor`](Self::from_constructor), which is a
+    /// JavaScript function wrapping the closure.
+    ///
+    /// Calling the returned closure runs it directly, without entering
+    /// JavaScript: an `Err` is returned to the caller as is and a panic
+    /// unwinds into the caller.
+    ///
+    /// ```rust,no_run
+    /// use rusty_hermes::{Function, Runtime, Value};
+    ///
+    /// let rt = Runtime::new().unwrap();
+    /// let f = Function::from_closure(&rt, "answer", 0, |rt, _this, _args| {
+    ///     Ok(Value::from_number(rt, 42.0))
+    /// }).unwrap();
+    /// let host_fn = f.host_fn().unwrap();
+    /// let v = host_fn(&rt, &Value::undefined(&rt), &[]).unwrap();
+    /// assert_eq!(v.as_number(), Some(42.0));
+    /// ```
+    pub fn host_fn(&self) -> Option<&HostFn> {
+        let data = unsafe {
+            hermes__Function__GetHostFunctionDataIf(self.rt.raw, self.pv, closure_trampoline)
+        };
+        if data.is_null() {
+            return None;
+        }
+        // SAFETY: the binding only returns `data` for a host function it
+        // created with `closure_trampoline`, which is private to this module
+        // and only ever paired with the `Box<Box<HostFn>>` leaked in
+        // `from_closure`. The box is freed when the function object is
+        // garbage collected, and this handle keeps that object alive for at
+        // least as long as the `&self` borrow the result is tied to.
+        Some(unsafe { &**(data as *const Box<HostFn>) })
+    }
+
+    /// The `user_data` pointer this host function was created with through
+    /// [`from_raw_callback`](Self::from_raw_callback), or `None` if this is
+    /// not such a function or its `user_data` is null, as for `#[hermes_op]`
+    /// functions.
+    ///
+    /// The pointer stays valid until the function's finalizer runs, which
+    /// cannot happen while this handle is alive. For a function made with
+    /// [`from_closure`](Self::from_closure) it points at crate-internal
+    /// state; use [`host_fn`](Self::host_fn) instead.
+    pub fn host_function_data(&self) -> Option<NonNull<c_void>> {
+        NonNull::new(unsafe { hermes__Function__GetHostFunctionData(self.rt.raw, self.pv) })
     }
 }
 

@@ -648,6 +648,22 @@ unsafe extern "C" {
 
     pub fn hermes__Function__IsHostFunction(rt: *mut HermesRt, func: *const c_void) -> bool;
 
+    /// Returns the user_data pointer, or null if `func` is not a host function
+    /// created by `hermes__Function__CreateFromHostFunction` (or its user_data
+    /// is null). Valid for as long as the function object is alive.
+    pub fn hermes__Function__GetHostFunctionData(
+        rt: *mut HermesRt,
+        func: *const c_void,
+    ) -> *mut c_void;
+
+    /// Returns the user_data pointer only if `func` is a host function created
+    /// by `hermes__Function__CreateFromHostFunction` with `expected_callback`.
+    pub fn hermes__Function__GetHostFunctionDataIf(
+        rt: *mut HermesRt,
+        func: *const c_void,
+        expected_callback: HermesHostFunctionCallback,
+    ) -> *mut c_void;
+
     pub fn hermes__Function__Release(pv: *mut c_void);
 
     // -----------------------------------------------------------------------
