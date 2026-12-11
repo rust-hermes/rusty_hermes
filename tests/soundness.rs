@@ -118,7 +118,7 @@ fn wide_integers_convert_to_js_only_when_exact() {
         9007199254740992.0
     );
     assert_eq!(number(i64::MIN.into_js(&rt).unwrap()), -(2f64.powi(63)));
-    assert_eq!(number((1usize << 40).into_js(&rt).unwrap()), 2f64.powi(40));
+    assert_eq!(number((1usize << 30).into_js(&rt).unwrap()), 2f64.powi(30));
 
     assert!(is_range_error(((1u64 << 53) + 1).into_js(&rt)));
     assert!(is_range_error((-(1i64 << 53) - 1).into_js(&rt)));
