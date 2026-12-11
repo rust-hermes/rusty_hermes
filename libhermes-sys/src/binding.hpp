@@ -212,6 +212,10 @@ struct HermesRuntimeConfig {
 // Fill `out` with the engine's default configuration.
 void hermes__RuntimeConfig__Default(struct HermesRuntimeConfig* out);
 
+// Fill `out` with hardenedHermesRuntimeConfig(), Hermes's starting point for
+// running untrusted JavaScript.
+void hermes__RuntimeConfig__Hardened(struct HermesRuntimeConfig* out);
+
 // Write a heap snapshot to `path` from inside a tripwire callback. Returns 0
 // on success and an errno value otherwise (ENOSYS when the engine was built
 // without memory instrumentation).
@@ -669,6 +673,10 @@ bool hermes__EnableSamplingProfiler(void);
 void hermes__DisableSamplingProfiler(void);
 // Returns false if the trace could not be written.
 bool hermes__DumpSampledTraceToFile(const char* filename);
+// Returns the sampled trace of every registered runtime as an allocated
+// string (free with hermes__Free), or NULL on failure, as in an engine built
+// without the profiler.
+char* hermes__DumpSampledTraceAlloc(size_t* out_len);
 
 // Fatal handler
 void hermes__SetFatalHandler(HermesFatalHandler handler);
@@ -687,6 +695,12 @@ void hermes__DisableCodeCoverageProfiler(void);
 // Per-runtime profiling
 void hermes__Runtime__RegisterForProfiling(HermesRt* rt);
 void hermes__Runtime__UnregisterForProfiling(HermesRt* rt);
+// Returns this runtime's sampled trace in the format of DevTools'
+// Profiler.stop as an allocated string (free with hermes__Free), or NULL on
+// failure, as when the runtime is not registered for profiling.
+char* hermes__Runtime__SampledTraceToDevToolsJSONAlloc(
+    HermesRt* rt,
+    size_t* out_len);
 
 // Load bytecode segment
 bool hermes__Runtime__LoadSegment(
@@ -704,6 +718,16 @@ uint64_t hermes__PropNameID__GetUniqueID(HermesRt* rt, const void* pni);
 uint64_t hermes__Value__GetUniqueID(
     HermesRt* rt,
     const struct HermesValue* val);
+// Inverse of GetUniqueID. Returns an Object PointerValue, or NULL if `id`
+// does not name a live object (strings, symbols and so on do not count), or
+// on failure.
+void* hermes__Runtime__GetObjectForID(HermesRt* rt, uint64_t id);
+
+// Bytecode page-access tracking info as an allocated JSON string (free with
+// hermes__Free), or NULL on failure. See HermesRuntimeConfig.track_io.
+char* hermes__Runtime__GetIOTrackingInfoJSONAlloc(
+    HermesRt* rt,
+    size_t* out_len);
 
 // Reset timezone cache
 void hermes__Runtime__ResetTimezoneCache(HermesRt* rt);
@@ -809,6 +833,13 @@ bool hermes__Runtime__SetEventLoopControl(
 
 // Remove (and finalize) the event loop control, if any.
 void hermes__Runtime__ClearEventLoopControl(HermesRt* rt);
+
+// Returns the user data of the event loop control the runtime currently
+// uses, and writes the finalizer it was installed with, so the caller can
+// tell whose control it is. Returns NULL (and writes NULL) if there is none.
+void* hermes__Runtime__GetEventLoopControl(
+    HermesRt* rt,
+    HermesEventLoopControlFinalizer* out_finalizer);
 
 // Run a scheduled task on the runtime that scheduled it. Fails (with a
 // pending error) if the task belongs to another or a destroyed runtime, or

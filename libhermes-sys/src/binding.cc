@@ -27,6 +27,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -665,6 +666,14 @@ class CEventLoopControl final : public facebook::hermes::IEventLoopControl {
     if (finalizer_) finalizer_(user_data_);
   }
 
+  void* userData() const {
+    return user_data_;
+  }
+
+  HermesEventLoopControlFinalizer finalizer() const {
+    return finalizer_;
+  }
+
   void scheduleTask(const std::function<void()>& task) override {
     auto* t = new HermesTask{task, hrt_, hrt_->alive};
     t_in_schedule_callback = true;
@@ -798,6 +807,10 @@ static void fill_config(
 
 void hermes__RuntimeConfig__Default(struct HermesRuntimeConfig* out) {
   fill_config(::hermes::vm::RuntimeConfig(), out);
+}
+
+void hermes__RuntimeConfig__Hardened(struct HermesRuntimeConfig* out) {
+  fill_config(facebook::hermes::hardenedHermesRuntimeConfig(), out);
 }
 
 // Owns the embedder's tripwire state. The engine keeps copies of the
@@ -2145,6 +2158,17 @@ bool hermes__DumpSampledTraceToFile(const char* filename) {
   }
 }
 
+char* hermes__DumpSampledTraceAlloc(size_t* out_len) {
+  // Hermes throws std::logic_error when it was built without the profiler.
+  try {
+    std::ostringstream os;
+    getRootAPI()->dumpSampledTraceToStream(os);
+    return alloc_string(os.str(), out_len);
+  } catch (...) {
+    return nullptr;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Fatal handler
 // ---------------------------------------------------------------------------
@@ -2207,6 +2231,16 @@ void hermes__Runtime__UnregisterForProfiling(HermesRt* hrt) {
   HERMES_TRY
   getIHermes(hrt)->unregisterForProfiling();
   HERMES_CATCH_VOID(hrt)
+}
+
+char* hermes__Runtime__SampledTraceToDevToolsJSONAlloc(
+    HermesRt* hrt,
+    size_t* out_len) {
+  HERMES_TRY
+  std::ostringstream os;
+  getIHermes(hrt)->sampledTraceToStreamInDevToolsFormat(os);
+  return alloc_string(os.str(), out_len);
+  HERMES_CATCH_PTR(hrt)
 }
 
 // ---------------------------------------------------------------------------
@@ -2273,6 +2307,27 @@ uint64_t hermes__Value__GetUniqueID(
   jsi::Value v = c_to_jsi_value(rt(hrt), val);
   return getIHermes(hrt)->getUniqueID(v);
   HERMES_CATCH_ZERO(hrt)
+}
+
+void* hermes__Runtime__GetObjectForID(HermesRt* hrt, uint64_t id) {
+  HERMES_TRY
+  // Null unless the ID names a live JS object.
+  jsi::Value v = getIHermes(hrt)->getObjectForID(id);
+  if (!v.isObject()) return nullptr;
+  return steal_pointer(std::move(v).getObject(rt(hrt)));
+  HERMES_CATCH_PTR(hrt)
+}
+
+// ---------------------------------------------------------------------------
+// IO tracking
+// ---------------------------------------------------------------------------
+
+char* hermes__Runtime__GetIOTrackingInfoJSONAlloc(
+    HermesRt* hrt,
+    size_t* out_len) {
+  HERMES_TRY
+  return alloc_string(getIHermes(hrt)->getIOTrackingInfoJSON(), out_len);
+  HERMES_CATCH_PTR(hrt)
 }
 
 // ---------------------------------------------------------------------------
@@ -2555,6 +2610,21 @@ void hermes__Runtime__ClearEventLoopControl(HermesRt* hrt) {
       hrt->runtime.get());
   if (setter) setter->setEventLoopControl(nullptr);
   hrt->retired_event_loops.push_back(std::move(hrt->event_loop));
+}
+
+void* hermes__Runtime__GetEventLoopControl(
+    HermesRt* hrt,
+    HermesEventLoopControlFinalizer* out_finalizer) {
+  *out_finalizer = nullptr;
+  auto* setter = jsi::castInterface<facebook::hermes::ISetEventLoopControl>(
+      hrt->runtime.get());
+  // Only a control installed through this binding has user data to return.
+  if (!setter || !hrt->event_loop ||
+      setter->getEventLoopControl() != hrt->event_loop.get()) {
+    return nullptr;
+  }
+  *out_finalizer = hrt->event_loop->finalizer();
+  return hrt->event_loop->userData();
 }
 
 bool hermes__Task__Run(HermesRt* hrt, HermesTask* task) {

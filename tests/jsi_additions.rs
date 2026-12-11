@@ -396,6 +396,157 @@ fn task_refuses_to_run_on_another_runtime() {
     assert!(tasks.pop().unwrap().run(&rt2).is_err());
 }
 
+/// An event loop control that can be told apart by its source IDs.
+struct NumberedLoop(u64);
+
+impl EventLoopControl for NumberedLoop {
+    fn schedule_task(&self, _task: Task) {}
+
+    fn register_task_queue_source(&self) -> u64 {
+        self.0
+    }
+}
+
+#[test]
+fn event_loop_control_returns_the_installed_control() {
+    let rt = Runtime::new().unwrap();
+    assert!(rt.event_loop_control().is_none());
+
+    rt.set_event_loop_control(NumberedLoop(7)).unwrap();
+    let first = rt.event_loop_control().expect("control installed");
+    assert_eq!(first.register_task_queue_source(), 7);
+
+    // Replacing it changes what is returned; the old borrow stays valid.
+    rt.set_event_loop_control(NumberedLoop(8)).unwrap();
+    let second = rt.event_loop_control().expect("control installed");
+    assert_eq!(second.register_task_queue_source(), 8);
+    assert_eq!(first.register_task_queue_source(), 7);
+
+    rt.clear_event_loop_control();
+    assert!(rt.event_loop_control().is_none());
+    assert_eq!(second.register_task_queue_source(), 8);
+}
+
+// -- Hermes-specific runtime methods ------------------------------------------
+
+#[test]
+fn object_for_id_round_trips() {
+    let rt = Runtime::new().unwrap();
+    let obj = rt.eval("({ answer: 42 })").unwrap().into_object().unwrap();
+    let id = obj.unique_id();
+
+    let found = rt.object_for_id(id).expect("object is alive");
+    assert_eq!(found.unique_id(), id);
+    assert!(found.strict_equals(&obj));
+}
+
+#[test]
+fn object_for_id_is_none_for_unknown_and_non_object_ids() {
+    let rt = Runtime::new().unwrap();
+    assert!(rt.object_for_id(0).is_none());
+    assert!(rt.object_for_id(u64::MAX).is_none());
+
+    // A string has an ID too, but it is not an object.
+    let s = JsString::new(&rt, "not an object");
+    assert!(rt.object_for_id(s.unique_id()).is_none());
+}
+
+#[test]
+fn object_for_id_is_none_after_collection() {
+    let rt = Runtime::new().unwrap();
+    let id = rt
+        .eval("({ gone: true })")
+        .unwrap()
+        .into_object()
+        .unwrap()
+        .unique_id();
+    rt.collect_garbage("test").unwrap();
+    assert!(rt.object_for_id(id).is_none());
+}
+
+#[test]
+fn hardened_config_disables_risky_features() {
+    let rt = Runtime::with_config(RuntimeConfig::hardened()).unwrap();
+    assert_eq!(rt.eval("1 + 1").unwrap().as_number(), Some(2.0));
+    assert!(rt.eval("eval('1 + 1')").is_err());
+    assert!(rt.eval("new Function('return 1')()").is_err());
+    let missing = |name: &str| {
+        rt.eval(&format!("typeof {name} === 'undefined'"))
+            .unwrap()
+            .as_bool()
+    };
+    assert_eq!(missing("Proxy"), Some(true));
+    // `HermesInternal` is cut down to what the engine itself needs.
+    assert_eq!(missing("HermesInternal.getRuntimeProperties"), Some(true));
+    assert_eq!(missing("gc"), Some(true));
+
+    // The default configuration has all of them.
+    let rt = Runtime::new().unwrap();
+    assert_eq!(rt.eval("eval('1 + 1')").unwrap().as_number(), Some(2.0));
+    for name in ["Proxy", "HermesInternal.getRuntimeProperties", "gc"] {
+        let v = rt.eval(&format!("typeof {name} === 'undefined'")).unwrap();
+        assert_eq!(v.as_bool(), Some(false), "{name}");
+    }
+}
+
+#[test]
+fn hardened_config_can_be_adjusted() {
+    let config = RuntimeConfig::hardened()
+        .into_builder()
+        .es6_proxy(true)
+        .build();
+    let rt = Runtime::with_config(config).unwrap();
+    let has_proxy = rt.eval("typeof Proxy === 'function'").unwrap();
+    assert_eq!(has_proxy.as_bool(), Some(true));
+    // The rest of the preset is kept.
+    assert!(rt.eval("eval('1 + 1')").is_err());
+}
+
+#[test]
+fn io_tracking_info_is_a_json_array() {
+    // The open-source engine has no page-access tracker, so nothing is
+    // recorded with or without `track_io`.
+    for track_io in [false, true] {
+        let config = RuntimeConfig::builder().track_io(track_io).build();
+        let rt = Runtime::with_config(config).unwrap();
+        rt.eval("1 + 1").unwrap();
+        assert_eq!(rt.io_tracking_info_json().unwrap(), "[]");
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn sampled_traces_are_returned_as_strings() {
+    let rt = Runtime::new().unwrap();
+    // Not registered for profiling yet.
+    assert!(rt.sampled_trace_to_devtools_json().is_err());
+    assert_eq!(rt.eval("1 + 1").unwrap().as_number(), Some(2.0));
+
+    rt.register_for_profiling();
+    Runtime::enable_sampling_profiler().unwrap();
+    spin(&rt, 100).unwrap();
+    Runtime::disable_sampling_profiler();
+
+    let devtools = rt.sampled_trace_to_devtools_json().unwrap();
+    let parsed = rt.create_value_from_json(&devtools).unwrap();
+    let profile = parsed.into_object().unwrap();
+    for key in ["nodes", "samples", "timeDeltas"] {
+        assert!(profile.has(key).unwrap(), "missing {key} in {devtools}");
+    }
+
+    let trace = Runtime::dump_sampled_trace().unwrap();
+    assert!(rt.create_value_from_json(&trace).unwrap().is_object());
+    rt.unregister_for_profiling();
+}
+
+#[cfg(target_family = "wasm")]
+#[test]
+fn sampled_traces_fail_without_the_profiler() {
+    let rt = Runtime::new().unwrap();
+    assert!(rt.sampled_trace_to_devtools_json().is_err());
+    assert!(Runtime::dump_sampled_trace().is_err());
+}
+
 // -- runtime configuration ----------------------------------------------------
 
 /// Busy-loop in JavaScript for about `ms` milliseconds.

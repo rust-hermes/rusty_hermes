@@ -293,6 +293,10 @@ unsafe extern "C" {
     /// Fill `out` with the engine's default configuration.
     pub fn hermes__RuntimeConfig__Default(out: *mut HermesRuntimeConfig);
 
+    /// Fill `out` with `hardenedHermesRuntimeConfig()`, Hermes's starting
+    /// point for running untrusted JavaScript.
+    pub fn hermes__RuntimeConfig__Hardened(out: *mut HermesRuntimeConfig);
+
     /// Write a heap snapshot to `path` from inside a tripwire callback.
     /// Returns 0 on success and an errno value otherwise.
     pub fn hermes__GCTripwireContext__CreateSnapshotToFile(
@@ -803,6 +807,9 @@ unsafe extern "C" {
     pub fn hermes__DisableSamplingProfiler();
     /// Returns false if the trace could not be written.
     pub fn hermes__DumpSampledTraceToFile(filename: *const c_char) -> bool;
+    /// Returns the sampled trace of every registered runtime as an allocated
+    /// string (free with `hermes__Free`), or null on failure.
+    pub fn hermes__DumpSampledTraceAlloc(out_len: *mut usize) -> *mut c_char;
 
     // Fatal handler
     pub fn hermes__SetFatalHandler(handler: Option<HermesFatalHandler>);
@@ -822,6 +829,13 @@ unsafe extern "C" {
     // Per-runtime profiling
     pub fn hermes__Runtime__RegisterForProfiling(rt: *mut HermesRt);
     pub fn hermes__Runtime__UnregisterForProfiling(rt: *mut HermesRt);
+    /// Returns this runtime's sampled trace in the format of DevTools'
+    /// `Profiler.stop` as an allocated string (free with `hermes__Free`), or
+    /// null on failure.
+    pub fn hermes__Runtime__SampledTraceToDevToolsJSONAlloc(
+        rt: *mut HermesRt,
+        out_len: *mut usize,
+    ) -> *mut c_char;
 
     // Load bytecode segment
     pub fn hermes__Runtime__LoadSegment(
@@ -838,6 +852,16 @@ unsafe extern "C" {
     pub fn hermes__BigInt__GetUniqueID(rt: *mut HermesRt, bi: *const c_void) -> u64;
     pub fn hermes__PropNameID__GetUniqueID(rt: *mut HermesRt, pni: *const c_void) -> u64;
     pub fn hermes__Value__GetUniqueID(rt: *mut HermesRt, val: *const HermesValue) -> u64;
+    /// Inverse of `GetUniqueID`. Returns an Object pointer value, or null if
+    /// `id` does not name a live object, or on failure.
+    pub fn hermes__Runtime__GetObjectForID(rt: *mut HermesRt, id: u64) -> *mut c_void;
+
+    /// Bytecode page-access tracking info as an allocated JSON string (free
+    /// with `hermes__Free`), or null on failure.
+    pub fn hermes__Runtime__GetIOTrackingInfoJSONAlloc(
+        rt: *mut HermesRt,
+        out_len: *mut usize,
+    ) -> *mut c_char;
 
     // Reset timezone cache
     pub fn hermes__Runtime__ResetTimezoneCache(rt: *mut HermesRt);
@@ -966,6 +990,14 @@ unsafe extern "C" {
 
     /// Remove the event loop control, if any.
     pub fn hermes__Runtime__ClearEventLoopControl(rt: *mut HermesRt);
+
+    /// Returns the user data of the event loop control the runtime currently
+    /// uses and writes the finalizer it was installed with, or returns null
+    /// (and writes `None`) if there is none.
+    pub fn hermes__Runtime__GetEventLoopControl(
+        rt: *mut HermesRt,
+        out_finalizer: *mut Option<HermesEventLoopControlFinalizer>,
+    ) -> *mut c_void;
 
     /// Run a scheduled task on the runtime that scheduled it. Does not free it.
     pub fn hermes__Task__Run(rt: *mut HermesRt, task: *mut HermesTask) -> bool;

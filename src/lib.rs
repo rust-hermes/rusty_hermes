@@ -247,6 +247,40 @@ impl RuntimeConfig {
             tripwire: None,
         })
     }
+
+    /// Hermes's hardened configuration (`hardenedHermesRuntimeConfig()`), a
+    /// starting point for running untrusted JavaScript.
+    ///
+    /// The values come from the engine, so they follow upstream. At the
+    /// pinned Hermes version it turns off `eval()` / `Function()` and
+    /// `Proxy` / `Reflect`, cuts `HermesInternal` down to the few methods
+    /// the engine itself needs, and turns on memory layout randomization.
+    /// Re-enable what you need with [`into_builder`](Self::into_builder):
+    ///
+    /// ```rust,no_run
+    /// use rusty_hermes::{Runtime, RuntimeConfig};
+    ///
+    /// let config = RuntimeConfig::hardened()
+    ///     .into_builder()
+    ///     .es6_proxy(true)
+    ///     .max_heap_size(64 << 20)
+    ///     .build();
+    /// let rt = Runtime::with_config(config).unwrap();
+    /// ```
+    pub fn hardened() -> RuntimeConfig {
+        let mut raw = std::mem::MaybeUninit::<HermesRuntimeConfig>::uninit();
+        unsafe { hermes__RuntimeConfig__Hardened(raw.as_mut_ptr()) };
+        RuntimeConfig {
+            raw: unsafe { raw.assume_init() },
+            gc_name: None,
+            tripwire: None,
+        }
+    }
+
+    /// Turn this configuration back into a builder to adjust it further.
+    pub fn into_builder(self) -> RuntimeConfigBuilder {
+        RuntimeConfigBuilder(self)
+    }
 }
 
 impl Default for RuntimeConfig {
@@ -880,6 +914,47 @@ impl Runtime {
         unsafe { error::discard_pending_error(self.raw) };
     }
 
+    /// Serialize this runtime's sampled stack traces in the format of the
+    /// Chrome DevTools `Profiler.stop` result.
+    ///
+    /// Fails unless the runtime is registered for profiling (see
+    /// [`register_for_profiling`](Self::register_for_profiling)), and where
+    /// the engine was built without the sampling profiler, as on WebAssembly.
+    pub fn sampled_trace_to_devtools_json(&self) -> Result<String> {
+        string::read_utf8(self.raw, "sampled trace serialization", |len| unsafe {
+            hermes__Runtime__SampledTraceToDevToolsJSONAlloc(self.raw, len)
+        })
+    }
+
+    /// Bytecode page-access ("IO tracking") information as a JSON array with
+    /// one entry per tracked bytecode file.
+    ///
+    /// Tracking is requested with [`RuntimeConfigBuilder::track_io`], but
+    /// the open-source engine built by this crate has no page-access
+    /// tracker, so the array is always empty (`[]`).
+    pub fn io_tracking_info_json(&self) -> Result<String> {
+        string::read_utf8(self.raw, "IO tracking info", |len| unsafe {
+            hermes__Runtime__GetIOTrackingInfoJSONAlloc(self.raw, len)
+        })
+    }
+
+    /// Find the object that [`Object::unique_id`] returned `id` for.
+    ///
+    /// Returns `None` if no live object has that ID: it was never assigned,
+    /// the object has been garbage collected, or it belongs to something
+    /// that is not an object (a string, symbol or BigInt).
+    ///
+    /// This is much slower than `unique_id` and makes the engine keep a
+    /// reverse map, so it is meant for tooling rather than hot paths.
+    pub fn object_for_id(&self, id: u64) -> Option<Object<'_>> {
+        let pv = unsafe { hermes__Runtime__GetObjectForID(self.raw, id) };
+        if pv.is_null() {
+            unsafe { error::discard_pending_error(self.raw) };
+            return None;
+        }
+        Some(Object { pv, rt: self })
+    }
+
     /// Load a bytecode segment (for split bundles).
     pub fn load_segment(&self, data: &[u8], context: &Value<'_>) -> Result<()> {
         same_runtime(self, context.rt)?;
@@ -1038,6 +1113,25 @@ impl Runtime {
                 "failed to write the sampled trace to {filename}"
             )))
         }
+    }
+
+    /// Dump the sampled profiler trace of every registered runtime as a
+    /// string, in the same Chrome trace format as
+    /// [`dump_sampled_trace_to_file`](Self::dump_sampled_trace_to_file).
+    ///
+    /// Fails if the engine was built without the profiler, as on WebAssembly.
+    pub fn dump_sampled_trace() -> Result<String> {
+        let mut len = 0usize;
+        let ptr = unsafe { hermes__DumpSampledTraceAlloc(&mut len) };
+        if ptr.is_null() {
+            return Err(Error::RuntimeError(
+                "failed to dump the sampled trace".into(),
+            ));
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) };
+        let trace = String::from_utf8_lossy(bytes).into_owned();
+        unsafe { hermes__Free(ptr.cast()) };
+        Ok(trace)
     }
 
     /// Set a global fatal error handler.

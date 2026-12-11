@@ -108,6 +108,24 @@ impl Runtime {
         Ok(())
     }
 
+    /// The event loop control currently installed with
+    /// [`set_event_loop_control`](Self::set_event_loop_control), if any.
+    pub fn event_loop_control(&self) -> Option<&dyn EventLoopControl> {
+        let mut finalizer = None;
+        let user_data = unsafe { hermes__Runtime__GetEventLoopControl(self.raw, &mut finalizer) };
+        // Only a control installed by `set_event_loop_control` is known to be
+        // a `BoxedControl`; one installed through the raw FFI is not ours.
+        let ours = finalizer.is_some_and(|f| {
+            std::ptr::fn_addr_eq(f, finalize_trampoline as HermesEventLoopControlFinalizer)
+        });
+        if user_data.is_null() || !ours {
+            return None;
+        }
+        // The control is kept alive until the runtime is dropped, even after
+        // it is replaced or cleared, so it outlives the borrow of `self`.
+        Some(unsafe { &**(user_data as *const BoxedControl) })
+    }
+
     /// Remove the event loop control, if any. Like a replaced control, it is
     /// kept alive until the runtime is dropped.
     pub fn clear_event_loop_control(&self) {
