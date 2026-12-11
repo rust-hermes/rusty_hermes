@@ -769,7 +769,7 @@ fn array_buffer_transfer_detaches_the_source() {
         let source = buffer(source);
         assert!(source.is_detached().unwrap());
         assert_eq!(source.size(), 0);
-        assert!(source.data().is_empty());
+        assert!(unsafe { source.data() }.is_empty());
         assert!(source.try_get_mutable_buffer().unwrap().is_none());
     }
     assert!(!buffer("moved").is_detached().unwrap());
@@ -794,7 +794,7 @@ fn array_buffer_is_detached() {
     let buf = rt.global().get("buf").unwrap().into_array_buffer().unwrap();
     assert!(buf.is_detached().unwrap());
     assert_eq!(buf.size(), 0);
-    assert!(buf.data().is_empty());
+    assert!(unsafe { buf.data() }.is_empty());
     assert!(buf.try_get_mutable_buffer().unwrap().is_none());
     assert!(Uint8Array::with_buffer(&rt, &buf, 0, 0).is_err());
 }
@@ -881,12 +881,12 @@ fn array_buffer_from_vec_shares_the_allocation() {
 
     let buf = ArrayBuffer::from_vec(&rt, bytes).unwrap();
     assert_eq!(buf.size(), 4);
-    assert_eq!(buf.data().as_ptr().cast::<u8>(), allocation);
+    assert_eq!(unsafe { buf.data() }.as_ptr().cast::<u8>(), allocation);
     assert!(!buf.is_detached().unwrap());
 
     // JS reads the bytes Rust supplied, and each side sees the other's
     // writes through a view taken beforehand.
-    let cells = buf.data();
+    let cells = unsafe { buf.data() };
     let global = rt.global();
     global.set("buf", buf.duplicate()).unwrap();
     let sum = rt
@@ -910,7 +910,7 @@ fn array_buffer_from_boxed_and_empty() {
     let boxed: Box<[u8]> = vec![9, 8, 7].into_boxed_slice();
     let allocation = boxed.as_ptr();
     let buf = ArrayBuffer::from_boxed(&rt, boxed).unwrap();
-    assert_eq!(buf.data().as_ptr().cast::<u8>(), allocation);
+    assert_eq!(unsafe { buf.data() }.as_ptr().cast::<u8>(), allocation);
     assert_eq!(buf.to_vec(), [9, 8, 7]);
 
     for empty in [
@@ -919,7 +919,7 @@ fn array_buffer_from_boxed_and_empty() {
         ArrayBuffer::from_boxed(&rt, Box::default()).unwrap(),
     ] {
         assert_eq!(empty.size(), 0);
-        assert!(empty.data().is_empty());
+        assert!(unsafe { empty.data() }.is_empty());
         assert!(!empty.is_detached().unwrap());
         rt.global().set("empty", empty).unwrap();
         let len = rt
@@ -987,7 +987,10 @@ fn external_buffer_is_finalized_once_by_gc() {
     let memory = Counted::new(&[1, 2, 3]);
     {
         let buf = memory.wrap(&rt);
-        assert_eq!(buf.data().as_ptr().cast::<u8>(), memory.data.cast_const());
+        assert_eq!(
+            unsafe { buf.data() }.as_ptr().cast::<u8>(),
+            memory.data.cast_const()
+        );
         assert_eq!(buf.to_vec(), [1, 2, 3]);
         rt.global().set("buf", buf).unwrap();
         rt.eval("new Uint8Array(buf)[1] = 20").unwrap();
@@ -1112,7 +1115,7 @@ fn external_buffer_is_finalized_once_after_detach() {
     for (name, memory) in [("a", &transferred), ("b", &detached)] {
         let buf = rt.global().get(name).unwrap().into_array_buffer().unwrap();
         assert!(buf.is_detached().unwrap());
-        assert!(buf.data().is_empty());
+        assert!(unsafe { buf.data() }.is_empty());
         assert!(buf.try_get_mutable_buffer().unwrap().is_none());
         memory.collect(&rt);
         assert_eq!(memory.calls(), 1);
@@ -1125,7 +1128,7 @@ fn external_buffer_is_finalized_once_after_detach() {
         .unwrap();
     assert_eq!(moved.to_vec(), [1, 2, 3, 4]);
     assert_ne!(
-        moved.data().as_ptr().cast::<u8>(),
+        unsafe { moved.data() }.as_ptr().cast::<u8>(),
         transferred.data.cast_const()
     );
 

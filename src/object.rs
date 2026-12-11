@@ -133,7 +133,8 @@ unsafe extern "C" fn host_names_trampoline(
 }
 
 unsafe extern "C" fn host_finalizer(user_data: *mut c_void) {
-    drop(unsafe { Box::from_raw(user_data as *mut BoxedHost) });
+    // May run on the collector's thread; the host object need not be `Send`.
+    unsafe { crate::deferred::release::<BoxedHost>(user_data) };
 }
 
 // -- typed native state -------------------------------------------------------
@@ -141,7 +142,8 @@ unsafe extern "C" fn host_finalizer(user_data: *mut c_void) {
 type TypedState = Rc<dyn Any>;
 
 unsafe extern "C" fn typed_state_finalizer(data: *mut c_void) {
-    drop(unsafe { Box::from_raw(data as *mut TypedState) });
+    // May run on the collector's thread; the state is not `Send`.
+    unsafe { crate::deferred::release::<TypedState>(data) };
 }
 
 impl<'rt> Object<'rt> {
@@ -374,13 +376,20 @@ impl<'rt> Object<'rt> {
 
     /// Attach a Rust value to this object. It is dropped when the object is
     /// garbage collected, or, if the state is replaced, at the next GC.
+    ///
+    /// The value is always dropped on the runtime's thread, so it does not
+    /// have to be `Send`. When the collector frees the object on its
+    /// background thread, the drop is put off until this thread next
+    /// evaluates code, drains microtasks, calls
+    /// [`Runtime::collect_garbage`], creates another native state, host
+    /// object or closure, or drops the runtime.
     pub fn set_native_state<T: 'static>(&self, state: T) -> Result<()> {
-        let boxed: Box<TypedState> = Box::new(Rc::new(state));
+        let state: TypedState = Rc::new(state);
         let ok = unsafe {
             hermes__Object__SetNativeState(
                 self.rt.raw,
                 self.pv,
-                Box::into_raw(boxed) as *mut c_void,
+                crate::deferred::into_raw(self.rt.raw, state),
                 typed_state_finalizer,
             )
         };
@@ -406,7 +415,9 @@ impl<'rt> Object<'rt> {
     /// Attach raw native state with a custom finalizer.
     ///
     /// # Safety
-    /// `data` must remain valid until `finalizer` is called.
+    /// `data` must remain valid until `finalizer` is called. The garbage
+    /// collector may call `finalizer` from its background thread, so it must
+    /// be safe to run there, must not unwind and must not use the runtime.
     pub unsafe fn set_native_state_raw(
         &self,
         data: *mut c_void,
@@ -427,9 +438,13 @@ impl<'rt> Object<'rt> {
     // -- host objects ----------------------------------------------------------
 
     /// Create a JS object whose property access is implemented by `host`.
+    ///
+    /// `host` is dropped after the object is garbage collected, always on
+    /// the runtime's thread (see [`set_native_state`](Self::set_native_state)
+    /// for when exactly).
     pub fn from_host_object(rt: &'rt Runtime, host: impl HostObject) -> Result<Self> {
-        let boxed: Box<BoxedHost> = Box::new(Box::new(host));
-        let user_data = Box::into_raw(boxed) as *mut c_void;
+        let boxed: BoxedHost = Box::new(host);
+        let user_data = crate::deferred::into_raw(rt.raw, boxed);
         let pv = unsafe {
             hermes__Object__CreateFromHostObject(
                 rt.raw,
@@ -464,7 +479,9 @@ impl<'rt> Object<'rt> {
     ///
     /// # Safety
     /// The callback function pointers and `user_data` must remain valid until
-    /// `finalizer` is called.
+    /// `finalizer` is called. The garbage collector may call `finalizer` from
+    /// its background thread, so it must be safe to run there, must not
+    /// unwind and must not use the runtime.
     pub unsafe fn create_host_object(
         rt: &'rt Runtime,
         get_cb: HermesHostObjectGetCallback,

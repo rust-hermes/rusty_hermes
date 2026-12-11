@@ -75,7 +75,8 @@ unsafe extern "C" fn closure_trampoline(
 }
 
 unsafe extern "C" fn closure_finalizer(user_data: *mut c_void) {
-    drop(unsafe { Box::from_raw(user_data as *mut Box<HostFn>) });
+    // May run on the collector's thread; the closure need not be `Send`.
+    unsafe { crate::deferred::release::<Box<HostFn>>(user_data) };
 }
 
 impl<'rt> Function<'rt> {
@@ -83,8 +84,11 @@ impl<'rt> Function<'rt> {
     ///
     /// `param_count` is the function's reported `length`. Errors returned by
     /// the closure are thrown into JavaScript; panics are caught and thrown as
-    /// errors too. The closure is dropped when the JS function is garbage
-    /// collected.
+    /// errors too. The closure is dropped after the JS function is garbage
+    /// collected, always on the runtime's thread: if the collector frees the
+    /// function on its background thread, the drop waits until this thread
+    /// next enters the runtime (see
+    /// [`Object::set_native_state`](crate::Object::set_native_state)).
     ///
     /// ```rust,no_run
     /// use rusty_hermes::{Function, Runtime, Value};
@@ -102,8 +106,8 @@ impl<'rt> Function<'rt> {
     where
         F: for<'a> Fn(&'a Runtime, &Value<'a>, &[Value<'a>]) -> Result<Value<'a>> + 'static,
     {
-        let boxed: Box<Box<HostFn>> = Box::new(Box::new(f));
-        let user_data = Box::into_raw(boxed) as *mut c_void;
+        let boxed: Box<HostFn> = Box::new(f);
+        let user_data = crate::deferred::into_raw(rt.raw, boxed);
         // The binding owns `user_data` from here on and runs the finalizer
         // exactly once, also when creation fails.
         unsafe {
@@ -165,7 +169,9 @@ impl<'rt> Function<'rt> {
     ///
     /// # Safety
     /// `callback` must follow the [`HermesHostFunctionCallback`] contract and
-    /// `user_data` must stay valid until `finalizer` runs.
+    /// `user_data` must stay valid until `finalizer` runs. The garbage
+    /// collector may call `finalizer` from its background thread, so it must
+    /// be safe to run there, must not unwind and must not use the runtime.
     pub unsafe fn from_raw_callback(
         rt: &'rt Runtime,
         name: &str,
@@ -282,7 +288,7 @@ impl<'rt> Function<'rt> {
         }
         // SAFETY: the binding only returns `data` for a host function it
         // created with `closure_trampoline`, which is private to this module
-        // and only ever paired with the `Box<Box<HostFn>>` leaked in
+        // and only ever paired with the boxed `Box<HostFn>` leaked in
         // `from_closure`. The box is freed when the function object is
         // garbage collected, and this handle keeps that object alive for at
         // least as long as the `&self` borrow the result is tied to.

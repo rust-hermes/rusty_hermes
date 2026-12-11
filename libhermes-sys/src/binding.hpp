@@ -686,6 +686,8 @@ void hermes__Array__Release(void* pv);
 // ArrayBuffer
 // ---------------------------------------------------------------------------
 
+// Zero-filled. Returns NULL on failure, including a `size` over UINT32_MAX,
+// the largest ArrayBuffer Hermes supports.
 void* hermes__ArrayBuffer__New(HermesRt* rt, size_t size);
 // Wraps `len` bytes at `data` without copying them. The memory must stay
 // valid until `finalizer` (which may be NULL) is called with `user_data`.

@@ -140,8 +140,17 @@ instance.
   cannot outlive it.
 - Every handle, including primitives, records its runtime. Using a value with
   a different runtime returns an error instead of corrupting the engine.
-- `ArrayBuffer` bytes are exposed as `[Cell<u8>]`, because JavaScript may write
-  to them while the runtime runs.
+- `ArrayBuffer` bytes are copied in and out with `read`, `write` and `to_vec`.
+  In-place access is `[Cell<u8>]`, because JavaScript may write to the bytes
+  while the runtime runs: safely through a `MutableBuffer`, which keeps the
+  memory alive, or through the `unsafe` `ArrayBuffer::data`, which JavaScript
+  can invalidate by detaching the buffer.
+- Integer conversions are exact. `FromJs` for an integer type fails with a
+  `RangeError` unless the number is an integer in range (`i64` and `u64` also
+  accept a BigInt that fits), and `IntoJs` for 64-bit integers fails for
+  values a JS number cannot represent exactly.
+- Closures, host objects and native state are dropped on the runtime's
+  thread, never on the garbage collector's, so they need not be `Send`.
 - `Runtime` is `!Send + !Sync`. Use `Runtime::interrupt_handle` to stop a
   running script from another thread.
 

@@ -84,17 +84,47 @@ impl<'rt> IntoJs<'rt> for f64 {
     }
 }
 
+// Every value of these types is exactly representable as an `f64`.
 macro_rules! impl_into_js_via_f64 {
     ($($ty:ty),*) => { $(
         impl<'rt> IntoJs<'rt> for $ty {
             fn into_js(self, rt: &'rt Runtime) -> Result<Value<'rt>> {
-                (self as f64).into_js(rt)
+                f64::from(self).into_js(rt)
             }
         }
     )* };
 }
 
-impl_into_js_via_f64!(f32, i8, u8, i16, u16, i32, u32, i64, u64, isize, usize);
+impl_into_js_via_f64!(f32, i8, u8, i16, u16, i32, u32);
+
+// 64-bit integers convert to a JS number only when that number is exactly
+// the same integer: every value up to 2^53 in magnitude, and above that the
+// ones that happen to be representable. Anything else is a `RangeError`
+// rather than a silently different value; use `BigInt` for the full range.
+macro_rules! impl_into_js_checked {
+    ($($ty:ty),*) => { $(
+        impl<'rt> IntoJs<'rt> for $ty {
+            fn into_js(self, rt: &'rt Runtime) -> Result<Value<'rt>> {
+                let n = self as f64;
+                // Compare in i128, where both sides are exact: `n as $ty`
+                // would saturate and hide a rounding up to 2^64 or 2^63.
+                if n as i128 != self as i128 {
+                    return Err(Error::js_named(
+                        "RangeError",
+                        format!(
+                            "{} cannot be represented exactly as a JS number; \
+                             convert it to a BigInt instead",
+                            self
+                        ),
+                    ));
+                }
+                n.into_js(rt)
+            }
+        }
+    )* };
+}
+
+impl_into_js_checked!(i64, u64, isize, usize);
 
 impl<'rt> IntoJs<'rt> for String {
     fn into_js(self, rt: &'rt Runtime) -> Result<Value<'rt>> {
@@ -230,17 +260,97 @@ impl<'rt> FromJs<'rt> for f64 {
     }
 }
 
-macro_rules! impl_from_js_via_f64 {
-    ($($ty:ty),*) => { $(
+/// Narrows to `f32`, rounding to the nearest representable value as an `as`
+/// cast does. Numbers beyond the `f32` range become infinite.
+impl<'rt> FromJs<'rt> for f32 {
+    fn from_js(rt: &'rt Runtime, value: &Value<'rt>) -> Result<Self> {
+        f64::from_js(rt, value).map(|n| n as f32)
+    }
+}
+
+fn not_an_integer(n: f64, ty: &'static str) -> Error {
+    let problem = if n.is_finite() && n.fract() == 0.0 {
+        "is out of range for"
+    } else {
+        "is not an integer and cannot be converted to"
+    };
+    Error::js_named("RangeError", format!("{n} {problem} {ty}"))
+}
+
+// Integers convert from a JS number only when the number is an integer in
+// range for the type, so the Rust value is always the one JavaScript passed.
+// A fraction, `NaN`, an infinity or an out-of-range value is a `RangeError`;
+// a value that is not a number is a `TypeError`.
+macro_rules! impl_from_js_integer {
+    ($($ty:ident),*) => { $(
         impl<'rt> FromJs<'rt> for $ty {
             fn from_js(rt: &'rt Runtime, value: &Value<'rt>) -> Result<Self> {
-                f64::from_js(rt, value).map(|n| n as $ty)
+                integer_from_js::<$ty>(rt, value)
+            }
+        }
+
+        impl JsInteger for $ty {
+            const NAME: &'static str = stringify!($ty);
+            const MIN: f64 = <$ty>::MIN as f64;
+            // 2^BITS for unsigned types and 2^(BITS-1) for signed ones.
+            // `MAX as f64` would round up to this value for 64-bit types.
+            const END: f64 = if <$ty>::MIN == 0 {
+                (1u128 << <$ty>::BITS) as f64
+            } else {
+                (1u128 << (<$ty>::BITS - 1)) as f64
+            };
+            fn from_f64_exact(n: f64) -> Self {
+                n as $ty
+            }
+            fn from_bigint(big: &BigInt<'_>) -> Option<Result<Self>> {
+                impl_from_js_integer!(@bigint $ty, big)
             }
         }
     )* };
+    (@bigint i64, $big:ident) => { Some($big.as_i64()) };
+    (@bigint u64, $big:ident) => { Some($big.as_u64()) };
+    (@bigint $ty:ident, $big:ident) => { { let _ = $big; None } };
 }
 
-impl_from_js_via_f64!(f32, i8, u8, i16, u16, i32, u32, i64, u64, isize, usize);
+trait JsInteger: Sized {
+    const NAME: &'static str;
+    /// Smallest value, which is exact as an `f64` for every integer type.
+    const MIN: f64;
+    /// One past the largest value, likewise exact.
+    const END: f64;
+    /// `n` is an integer in `MIN..END`, so the cast is exact.
+    fn from_f64_exact(n: f64) -> Self;
+    /// `i64` and `u64` also accept a BigInt that fits.
+    fn from_bigint(big: &BigInt<'_>) -> Option<Result<Self>>;
+}
+
+fn integer_from_js<'rt, T: JsInteger>(_rt: &'rt Runtime, value: &Value<'rt>) -> Result<T> {
+    if let Some(n) = value.as_number() {
+        // `fract` is NaN for NaN and the infinities.
+        return if n.fract() == 0.0 && n >= T::MIN && n < T::END {
+            Ok(T::from_f64_exact(n))
+        } else {
+            Err(not_an_integer(n, T::NAME))
+        };
+    }
+    if value.is_bigint()
+        && let Ok(big) = value.duplicate().into_bigint()
+        && let Some(result) = T::from_bigint(&big)
+    {
+        return result.map_err(|_| {
+            Error::js_named(
+                "RangeError",
+                format!("BigInt is out of range for {}", T::NAME),
+            )
+        });
+    }
+    Err(Error::TypeError {
+        expected: "number",
+        got: value.kind().name(),
+    })
+}
+
+impl_from_js_integer!(i8, u8, i16, u16, i32, u32, i64, u64, isize, usize);
 
 impl<'rt> FromJs<'rt> for String {
     fn from_js(_rt: &'rt Runtime, value: &Value<'rt>) -> Result<Self> {

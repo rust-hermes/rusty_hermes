@@ -2140,6 +2140,11 @@ struct HermesValue hermes__Runtime__CreateValueFromJsonUtf8(
 
 void* hermes__ArrayBuffer__New(HermesRt* hrt, size_t size) {
   HERMES_TRY
+  // Hermes stores the length as uint32_t and would silently truncate it.
+  // Check before allocating.
+  if (static_cast<uint64_t>(size) > std::numeric_limits<uint32_t>::max()) {
+    throw std::length_error("ArrayBuffer is larger than 4 GiB");
+  }
   auto buffer = std::make_shared<OwnedMutableBuffer>(size);
   jsi::ArrayBuffer ab(*hrt->runtime, std::move(buffer));
   return steal_pointer(std::move(ab));

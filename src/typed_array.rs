@@ -62,7 +62,8 @@ impl<'rt> TypedArray<'rt> {
         let buf = self.buffer()?;
         let offset = self.byte_offset()?;
         let len = self.byte_length()?;
-        let data = buf.data();
+        // Nothing runs JavaScript while `data` is in use.
+        let data = buf.bytes();
         data.get(offset..offset.saturating_add(len))
             .filter(|s| s.len() == len)
             .map(|s| s.iter().map(std::cell::Cell::get).collect())
