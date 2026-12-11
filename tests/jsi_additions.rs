@@ -167,6 +167,7 @@ fn string_length_counts_utf16_code_units() {
 
 /// UTF-16 construction, extraction and in-place data access.
 mod utf16 {
+    #[cfg(panic = "unwind")]
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     use rusty_hermes::{JsString, Object, PropNameId, Runtime, StringData};
@@ -333,6 +334,8 @@ mod utf16 {
         assert_eq!(ascii_rope.to_rust_string_lossy().unwrap(), expected);
     }
 
+    // Without unwinding (wasm targets) a panic aborts the process instead.
+    #[cfg(panic = "unwind")]
     #[test]
     fn string_with_data_panic_resumes_after_the_engine_returns() {
         let rt = Runtime::new().unwrap();
@@ -405,6 +408,8 @@ mod utf16 {
         assert_eq!(name_data(&name).units, long);
     }
 
+    // Without unwinding (wasm targets) a panic aborts the process instead.
+    #[cfg(panic = "unwind")]
     #[test]
     fn propname_with_data_panic_resumes_after_the_engine_returns() {
         let rt = Runtime::new().unwrap();
@@ -1984,6 +1989,8 @@ fn gc_tripwire_panic_does_not_unwind_into_the_engine() {
     assert_eq!(rt.eval("keep.length").unwrap().as_number(), Some(200000.0));
 }
 
+// wasmtime does not preopen the temporary directory.
+#[cfg(not(target_family = "wasm"))]
 #[test]
 fn gc_tripwire_snapshot() {
     let path = std::env::temp_dir().join(format!("rusty_hermes_tripwire_{}", std::process::id()));
