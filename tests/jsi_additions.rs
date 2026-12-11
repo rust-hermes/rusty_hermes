@@ -1564,6 +1564,19 @@ fn sampling_profiler_rejects_invalid_rates() {
     }
 }
 
+/// Serializes the tests that turn the sampling profiler on and off. It is
+/// process-wide, so a test running in parallel would otherwise change the
+/// rate of, or stop, the sampling another test is measuring.
+#[cfg(not(target_family = "wasm"))]
+static SAMPLING_PROFILER: Mutex<()> = Mutex::new(());
+
+#[cfg(not(target_family = "wasm"))]
+fn lock_sampling_profiler() -> std::sync::MutexGuard<'static, ()> {
+    SAMPLING_PROFILER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Profile a fixed amount of busy work at `hz` and return the trace size.
 #[cfg(not(target_family = "wasm"))]
 fn sampled_trace_len(rt: &Runtime, hz: f64) -> u64 {
@@ -1592,6 +1605,7 @@ fn sampled_trace_len(rt: &Runtime, hz: f64) -> u64 {
 #[cfg(not(target_family = "wasm"))]
 #[test]
 fn sampling_profiler_honors_the_rate() {
+    let _profiler = lock_sampling_profiler();
     let slow = sampled_trace_len(&Runtime::new().unwrap(), 1.0);
     let fast = sampled_trace_len(&Runtime::new().unwrap(), 1000.0);
     assert!(slow > 0);
@@ -1726,6 +1740,7 @@ fn io_tracking_info_is_a_json_array() {
 #[cfg(not(target_family = "wasm"))]
 #[test]
 fn sampled_traces_are_returned_as_strings() {
+    let _profiler = lock_sampling_profiler();
     let rt = Runtime::new().unwrap();
     // Not registered for profiling yet.
     assert!(rt.sampled_trace_to_devtools_json().is_err());
