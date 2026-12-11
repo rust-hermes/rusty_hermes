@@ -926,6 +926,62 @@ fn bigint_get_int64() {
 }
 
 #[test]
+fn bigint_checked_conversions() {
+    let rt = Runtime::new().unwrap();
+    let big = |src: &str| rt.eval(src).unwrap().into_bigint().unwrap();
+    let assert_range_error = |err: rusty_hermes::Error, method: &str| match err {
+        rusty_hermes::Error::JsException { name, message, .. } => {
+            assert_eq!(name.as_deref(), Some("RangeError"));
+            assert!(message.contains(method), "unexpected message {message:?}");
+        }
+        other => panic!("unexpected {other:?}"),
+    };
+
+    let zero = big("0n");
+    assert_eq!(zero.as_i64().unwrap(), 0);
+    assert_eq!(zero.as_u64().unwrap(), 0);
+
+    let min = BigInt::from_i64(&rt, i64::MIN);
+    assert_eq!(min.as_i64().unwrap(), i64::MIN);
+    assert_range_error(min.as_u64().unwrap_err(), "as_u64");
+
+    let max = BigInt::from_i64(&rt, i64::MAX);
+    assert_eq!(max.as_i64().unwrap(), i64::MAX);
+    assert_eq!(max.as_u64().unwrap(), i64::MAX as u64);
+
+    // i64::MAX + 1 fits a u64 but not an i64.
+    let above_i64 = big("2n ** 63n");
+    assert_range_error(above_i64.as_i64().unwrap_err(), "as_i64");
+    assert_eq!(above_i64.as_u64().unwrap(), 1 << 63);
+
+    let below_i64 = big("-(2n ** 63n) - 1n");
+    assert_range_error(below_i64.as_i64().unwrap_err(), "as_i64");
+    assert_range_error(below_i64.as_u64().unwrap_err(), "as_u64");
+
+    let minus_one = BigInt::from_i64(&rt, -1);
+    assert_eq!(minus_one.as_i64().unwrap(), -1);
+    assert_range_error(minus_one.as_u64().unwrap_err(), "as_u64");
+
+    let u64_max = BigInt::from_u64(&rt, u64::MAX);
+    assert_eq!(u64_max.as_u64().unwrap(), u64::MAX);
+    assert_range_error(u64_max.as_i64().unwrap_err(), "as_i64");
+
+    let above_u64 = big("2n ** 64n");
+    assert_range_error(above_u64.as_i64().unwrap_err(), "as_i64");
+    assert_range_error(above_u64.as_u64().unwrap_err(), "as_u64");
+
+    for src in ["2n ** 200n", "-(2n ** 200n)"] {
+        let huge = big(src);
+        assert_range_error(huge.as_i64().unwrap_err(), "as_i64");
+        assert_range_error(huge.as_u64().unwrap_err(), "as_u64");
+    }
+
+    // The unchecked forms still truncate.
+    assert_eq!(above_u64.truncate_to_u64(), 0);
+    assert_eq!(u64_max.truncate_to_i64(), -1);
+}
+
+#[test]
 fn bigint_unique_id() {
     let rt = Runtime::new().unwrap();
     let bi1 = BigInt::from_i64(&rt, 100);

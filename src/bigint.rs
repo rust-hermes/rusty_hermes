@@ -47,6 +47,30 @@ impl<'rt> BigInt<'rt> {
         unsafe { hermes__BigInt__GetInt64(self.rt.raw, self.pv) }
     }
 
+    /// Get the value as a `u64`, failing with a `RangeError` if it does not
+    /// fit (negative, or above `u64::MAX`).
+    pub fn as_u64(&self) -> Result<u64> {
+        if !self.is_u64() {
+            return Err(Error::js_named(
+                "RangeError",
+                "Lossy truncation in BigInt::as_u64",
+            ));
+        }
+        Ok(self.truncate_to_u64())
+    }
+
+    /// Get the value as an `i64`, failing with a `RangeError` if it does not
+    /// fit (below `i64::MIN` or above `i64::MAX`).
+    pub fn as_i64(&self) -> Result<i64> {
+        if !self.is_i64() {
+            return Err(Error::js_named(
+                "RangeError",
+                "Lossy truncation in BigInt::as_i64",
+            ));
+        }
+        Ok(self.truncate_to_i64())
+    }
+
     /// Convert to a JS string with the given radix (2-36).
     pub fn to_js_string(&self, radix: u32) -> Result<JsString<'rt>> {
         if !(2..=36).contains(&radix) {
