@@ -525,6 +525,17 @@ void* hermes__Function__CreateFromHostFunction(
     HermesHostFunctionFinalizer finalizer);
 
 bool hermes__Function__IsHostFunction(HermesRt* rt, const void* func);
+// Returns the user_data pointer, or NULL if `func` is not a host function
+// created by hermes__Function__CreateFromHostFunction (or its user_data is
+// NULL). The pointer stays valid for as long as the function object is alive.
+void* hermes__Function__GetHostFunctionData(HermesRt* rt, const void* func);
+// Returns the user_data pointer only if `func` is a host function created
+// by hermes__Function__CreateFromHostFunction with `expected_callback`.
+// Lets a safe wrapper recognise its own host functions without guessing.
+void* hermes__Function__GetHostFunctionDataIf(
+    HermesRt* rt,
+    const void* func,
+    HermesHostFunctionCallback expected_callback);
 
 void hermes__Function__Release(void* pv);
 
