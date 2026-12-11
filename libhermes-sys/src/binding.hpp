@@ -593,6 +593,14 @@ bool hermes__IsHermesBytecode(const uint8_t* data, size_t len);
 uint32_t hermes__GetBytecodeVersion(void);
 void hermes__PrefetchHermesBytecode(const uint8_t* data, size_t len);
 bool hermes__HermesBytecodeSanityCheck(const uint8_t* data, size_t len);
+// Like hermes__HermesBytecodeSanityCheck, but also reports why the check
+// failed. *out_msg is set to a NUL-terminated message (allocated, free with
+// hermes__Free) when the check fails, and to NULL when it passes or when the
+// message could not be allocated.
+bool hermes__HermesBytecodeSanityCheckMsg(
+    const uint8_t* data,
+    size_t len,
+    char** out_msg);
 
 // Execution time limit
 void hermes__Runtime__WatchTimeLimit(HermesRt* rt, uint32_t timeout_ms);
@@ -607,6 +615,11 @@ void hermes__InterruptHandle__Delete(HermesInterruptHandle* handle);
 // Sampling profiler
 // Returns false if the engine was built without the profiler.
 bool hermes__EnableSamplingProfiler(void);
+// Like hermes__EnableSamplingProfiler, but samples at a mean of
+// `mean_hz_freq` Hz instead of the default 100. The rate must be finite and
+// positive; Hermes does not validate it. Ignored while the profiler is
+// already enabled.
+bool hermes__EnableSamplingProfilerHz(double mean_hz_freq);
 void hermes__DisableSamplingProfiler(void);
 // Returns false if the trace could not be written.
 bool hermes__DumpSampledTraceToFile(const char* filename);
