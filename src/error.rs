@@ -9,13 +9,17 @@ use crate::value::is_pointer_kind;
 /// The C layer records a thrown JS value plus a message (and stack when
 /// available) for JS exceptions, and a message only for native failures. We
 /// drain all of it, so the error state is fully reset, and retain the thrown
-/// value as the runtime's last exception.
+/// value as the runtime's last exception. A JS exception becomes
+/// [`Error::JsException`], a native failure [`Error::Native`].
 pub(crate) fn check_error(rt: *mut HermesRt) -> Result<()> {
     unsafe {
         if !hermes__Runtime__HasPendingError(rt) {
             return Ok(());
         }
 
+        // Read before draining: a thrown `undefined` and a native failure
+        // both drain to an undefined value.
+        let has_value = hermes__Runtime__HasPendingErrorValue(rt);
         let message = take_c_string(hermes__Runtime__GetAndClearErrorMessage(rt));
         let stack = take_c_string(hermes__Runtime__GetAndClearErrorStack(rt));
         let mut err_val = hermes__Runtime__GetAndClearError(rt);
@@ -33,10 +37,12 @@ pub(crate) fn check_error(rt: *mut HermesRt) -> Result<()> {
             None
         };
 
-        if err_val.kind != HermesValueKind_Undefined {
-            // Ownership of any pointer moves into the runtime.
-            hermes__Runtime__SetLastException(rt, &mut err_val);
+        if !has_value {
+            return Err(Error::Native(message));
         }
+
+        // Ownership of any pointer moves into the runtime.
+        hermes__Runtime__SetLastException(rt, &mut err_val);
 
         Err(Error::JsException {
             message,
@@ -104,15 +110,22 @@ pub(crate) unsafe fn discard_pending_error(rt: *mut HermesRt) {
 /// Error type for Hermes operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
-    /// A JavaScript exception was thrown.
+    /// A JavaScript exception was thrown. The thrown value (which may be
+    /// `undefined`) is available from
+    /// [`Runtime::take_last_exception`](crate::Runtime::take_last_exception).
     JsException {
         /// The error message, or `String(value)` for non-Error throws.
         message: String,
         /// The `name` property of the thrown object (`"TypeError"`, ...), if any.
         name: Option<String>,
-        /// The JS stack trace, if available.
+        /// The JS stack trace, if available. When the error is thrown into
+        /// JavaScript this becomes the `stack` property of the error object.
         stack: Option<String>,
     },
+    /// The engine API failed without a JavaScript value being thrown (JSI's
+    /// `JSINativeException`), for example on heap exhaustion. Carries the
+    /// engine's message; there is no thrown value to retrieve.
+    Native(String),
     /// Type conversion error (e.g. tried to get a number from a string value).
     TypeError {
         expected: &'static str,
@@ -141,6 +154,18 @@ impl Error {
         }
     }
 
+    /// Attach a JS stack trace to a [`Error::JsException`], replacing any it
+    /// already carries. When the error is thrown into JavaScript (for example
+    /// by returning it from a host function) the error object's `stack`
+    /// property is this string, like JSI's `JSError(rt, message, stack)`.
+    /// Other variants are returned unchanged.
+    pub fn with_stack(mut self, stack: impl Into<String>) -> Self {
+        if let Error::JsException { stack: slot, .. } = &mut self {
+            *slot = Some(stack.into());
+        }
+        self
+    }
+
     /// The JS error class and message this error should be thrown as when it
     /// crosses into JavaScript (for example from a host function).
     pub fn js_class_and_message(&self) -> (JsErrorKind, String) {
@@ -155,7 +180,7 @@ impl Error {
                 JsErrorKind::TypeError,
                 format!("expected {expected}, got {got}"),
             ),
-            Error::RuntimeError(msg) => (JsErrorKind::Error, msg.clone()),
+            Error::RuntimeError(msg) | Error::Native(msg) => (JsErrorKind::Error, msg.clone()),
         }
     }
 }
@@ -172,6 +197,7 @@ impl fmt::Display for Error {
             Error::TypeError { expected, got } => {
                 write!(f, "type error: expected {expected}, got {got}")
             }
+            Error::Native(msg) => write!(f, "native error: {msg}"),
             Error::RuntimeError(msg) => write!(f, "runtime error: {msg}"),
         }
     }

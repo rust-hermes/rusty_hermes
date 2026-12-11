@@ -1137,8 +1137,7 @@ fn heap_limit_turns_oom_into_an_error() {
         .eval("var a = []; for (;;) a.push(new Array(1024).fill(1))")
         .unwrap_err();
     assert!(
-        err.to_string()
-            .starts_with("JavaScript exception: Out of memory: "),
+        matches!(err, rusty_hermes::Error::Native(ref m) if m.starts_with("Out of memory: ")),
         "unexpected error: {err}"
     );
     // The runtime stays usable after the failed allocation.

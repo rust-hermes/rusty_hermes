@@ -994,6 +994,10 @@ bool hermes__Runtime__HasPendingError(const HermesRt* hrt) {
   return hrt->hasPendingError();
 }
 
+bool hermes__Runtime__HasPendingErrorValue(const HermesRt* hrt) {
+  return hrt->pending_js_error != nullptr;
+}
+
 struct HermesValue hermes__Runtime__GetAndClearError(HermesRt* hrt) {
   if (hrt->pending_js_error) {
     HermesValue result =
