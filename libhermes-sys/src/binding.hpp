@@ -135,6 +135,40 @@ typedef void (*HermesHeapInfoCallback)(
     int64_t value,
     void* user_data);
 
+// Output sink for the instrumentation calls that write to a std::ostream.
+// Invoked zero or more times with consecutive chunks of the output. Returns
+// false to report a failure: the callback is not invoked again and the call
+// it was passed to fails.
+typedef bool (*HermesWriteCallback)(
+    const char* data,
+    size_t len,
+    void* user_data);
+
+// One entry of a heap object tracking update (jsi HeapStatsUpdate): the
+// index of a fragment (all objects allocated within one time slice), the
+// number of objects in it and the number of bytes they use.
+struct HermesHeapStatsUpdate {
+  uint64_t fragment_index;
+  uint64_t num_objects;
+  uint64_t num_bytes;
+};
+
+// Heap object tracking callback: invoked on the runtime's thread, while the
+// engine is in the middle of an allocation, so it must not call back into
+// the runtime. `stats` is borrowed for the duration of the call. Returns
+// false to report a failure: the callback is not invoked again and
+// hermes__Runtime__StopTrackingHeapObjectStackTraces fails.
+typedef bool (*HermesHeapFragmentCallback)(
+    uint64_t last_seen_object_id,
+    uint64_t timestamp_us,
+    const struct HermesHeapStatsUpdate* stats,
+    size_t stats_len,
+    void* user_data);
+
+// Same ownership rule as HermesHostFunctionFinalizer: runs exactly once, when
+// tracking stops, when the runtime is destroyed, or when starting fails.
+typedef void (*HermesHeapFragmentFinalizer)(void* user_data);
+
 // Standard JS error types, for hermes__Runtime__CreateError.
 enum HermesErrorKind {
   HermesErrorKind_Error = 0,
@@ -873,7 +907,66 @@ bool hermes__Runtime__GetHeapInfo(
     HermesHeapInfoCallback cb,
     void* user_data);
 
+// `capture_numeric_value` is jsi HeapSnapshotOptions::captureNumericValue.
 bool hermes__Runtime__CreateSnapshotToFile(
+    HermesRt* rt,
+    const char* path,
+    size_t path_len,
+    bool capture_numeric_value);
+
+// The statistics recorded when the runtime was configured with
+// gc_should_record_stats, allocated (free with hermes__Free); empty when it
+// was not. NULL on failure.
+char* hermes__Runtime__GetRecordedGCStatsAlloc(HermesRt* rt, size_t* out_len);
+
+// Like hermes__Runtime__CreateSnapshotToFile, streaming the snapshot to `cb`.
+bool hermes__Runtime__CreateSnapshotToStream(
+    HermesRt* rt,
+    bool capture_numeric_value,
+    HermesWriteCallback cb,
+    void* user_data);
+
+// Heap sampling. Stopping writes the profile (JSON) to `cb`. Starting fails
+// while sampling or heap object tracking is active; stopping fails unless
+// sampling is active.
+bool hermes__Runtime__StartHeapSampling(HermesRt* rt, size_t sampling_interval);
+bool hermes__Runtime__StopHeapSampling(
+    HermesRt* rt,
+    HermesWriteCallback cb,
+    void* user_data);
+
+// Heap object stack-trace tracking. `cb` may be NULL. The binding owns
+// `user_data` from the moment Start is called and runs `finalizer` (may be
+// NULL) exactly once. Starting fails while tracking or heap sampling is
+// active; stopping fails unless tracking is active, or if `cb` reported a
+// failure (tracking is stopped regardless).
+bool hermes__Runtime__StartTrackingHeapObjectStackTraces(
+    HermesRt* rt,
+    HermesHeapFragmentCallback cb,
+    void* user_data,
+    HermesHeapFragmentFinalizer finalizer);
+bool hermes__Runtime__StopTrackingHeapObjectStackTraces(HermesRt* rt);
+
+// The name of the bridge traffic trace file, allocated (free with
+// hermes__Free), or NULL on failure. A plain Hermes runtime always fails.
+char* hermes__Runtime__FlushAndDisableBridgeTrafficTraceAlloc(
+    HermesRt* rt,
+    size_t* out_len);
+
+// Fails unless Hermes was built with HERMESVM_PROFILER_BB.
+bool hermes__Runtime__WriteBasicBlockProfileTraceToFile(
+    HermesRt* rt,
+    const char* path,
+    size_t path_len);
+
+// Fails unless Hermes was built with HERMESVM_PROFILER_OPCODE.
+bool hermes__Runtime__DumpOpcodeStats(
+    HermesRt* rt,
+    HermesWriteCallback cb,
+    void* user_data);
+
+// Always fails: Hermes no longer has an external profiler.
+bool hermes__Runtime__DumpProfilerSymbolsToFile(
     HermesRt* rt,
     const char* path,
     size_t path_len);
