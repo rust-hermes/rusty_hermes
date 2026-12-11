@@ -258,6 +258,9 @@ unsafe extern "C" {
     pub fn hermes__RuntimeAlive__Delete(handle: *mut HermesRuntimeAlive);
 
     pub fn hermes__Runtime__HasPendingError(rt: *const HermesRt) -> bool;
+    /// True if the pending error carries a thrown JS value, false if there is
+    /// none or it is a native failure with only a message.
+    pub fn hermes__Runtime__HasPendingErrorValue(rt: *const HermesRt) -> bool;
     /// Returns the pending thrown JS value (owned), or undefined.
     pub fn hermes__Runtime__GetAndClearError(rt: *mut HermesRt) -> HermesValue;
     /// Returns an allocated C string the caller must `hermes__Free`, or null.

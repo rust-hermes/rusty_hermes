@@ -188,6 +188,9 @@ void hermes__RuntimeAlive__Delete(HermesRuntimeAlive* handle);
 
 // Exception state
 bool hermes__Runtime__HasPendingError(const HermesRt* rt);
+// True if the pending error carries a thrown JS value (a JS exception), false
+// if there is none or it is a native failure with only a message.
+bool hermes__Runtime__HasPendingErrorValue(const HermesRt* rt);
 // Returns the pending thrown JS value (owned), or undefined if none.
 struct HermesValue hermes__Runtime__GetAndClearError(HermesRt* rt);
 // Returns the pending message (allocated, free with hermes__Free), or NULL.

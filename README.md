@@ -124,6 +124,10 @@ let user: User = rusty_hermes::FromJs::from_js(&rt, &js_obj).unwrap();
 
 JavaScript exceptions surface as `Error::JsException { message, name, stack }`.
 The thrown value itself is available from `Runtime::take_last_exception`.
+Engine failures with no thrown value (JSI's `JSINativeException`, such as heap
+exhaustion) surface as `Error::Native(message)` instead. A `stack` carried by
+an `Error::JsException` (see `Error::with_stack`) becomes the `stack` property
+of the error object when it is thrown into JavaScript.
 Errors returned from ops, closures and host objects are thrown into JavaScript
 as exceptions of the matching class, so `try`/`catch` and promise rejection
 behave as expected. Panics inside host code are caught and thrown as errors,
@@ -148,7 +152,7 @@ during a JavaScript-heap GC. An eval-per-request loop therefore grows memory
 until one happens. Prefer `Runtime::prepare_javascript` for code that runs
 repeatedly, cap the heap with `RuntimeConfigBuilder::max_heap_size`, and use
 `Runtime::collect_garbage` and `Runtime::heap_info` when you need control.
-Exceeding the heap limit is reported as an `Error::JsException` whose message
+Exceeding the heap limit is reported as an `Error::Native` whose message
 starts with `Out of memory`, and the runtime remains usable afterwards.
 
 ## Crates

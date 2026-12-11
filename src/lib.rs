@@ -31,6 +31,8 @@
 //! promise rejection work as expected. Errors thrown by JavaScript surface as
 //! [`Error::JsException`] with the message, class name and stack; the thrown
 //! value itself can be retrieved with [`Runtime::take_last_exception`].
+//! Engine failures that throw no JavaScript value (such as heap exhaustion)
+//! surface as [`Error::Native`].
 //!
 //! # Memory
 //!
@@ -165,11 +167,18 @@ pub mod __private {
 }
 
 /// Record `err` as the pending exception on `rt` (as a JS error object of the
-/// matching class when possible, otherwise as a message).
+/// matching class when possible, otherwise as a message). A stack carried by
+/// an [`Error::JsException`] becomes the error object's `stack` property.
 pub(crate) fn throw_error_raw(rt: *mut HermesRt, err: &Error) {
     let (kind, message) = err.js_class_and_message();
     let rt_ref = unsafe { Runtime::borrow_raw(rt) };
-    match rt_ref.create_error(kind, &message) {
+    let created = match err {
+        Error::JsException {
+            stack: Some(stack), ..
+        } => rt_ref.create_error_with_stack(kind, &message, stack),
+        _ => rt_ref.create_error(kind, &message),
+    };
+    match created {
         Ok(obj) => {
             let mut raw = Value::from(obj).into_raw();
             unsafe { hermes__Runtime__SetPendingErrorValue(rt, &mut raw) };
@@ -615,6 +624,21 @@ impl Runtime {
             pv: handle_result(self, pv, "create_error")?,
             rt: self,
         })
+    }
+
+    /// Create an error object of the given kind whose `stack` property is
+    /// `stack` instead of a trace captured here, like JSI's
+    /// `JSError(rt, message, stack)`. Use it to rethrow an error captured
+    /// elsewhere (another runtime, a worker) with its original trace.
+    pub fn create_error_with_stack(
+        &self,
+        kind: JsErrorKind,
+        message: &str,
+        stack: &str,
+    ) -> Result<Object<'_>> {
+        let err = self.create_error(kind, message)?;
+        err.set("stack", stack)?;
+        Ok(err)
     }
 
     /// Reset the timezone cache (e.g. after system timezone change).
