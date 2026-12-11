@@ -1,7 +1,7 @@
 # rusty_hermes
 
 > [!WARNING]
-> This crate currently supports Linux, macOS and WebAssembly (`wasm32-wasip2`).
+> This crate currently supports Linux, macOS and WebAssembly (`wasm32-wasip3`).
 
 Rust wrapper for the [Hermes](https://hermesengine.dev) JavaScript engine.
 
@@ -221,13 +221,14 @@ which are the only ones Hermes ships a native Intl backend for.
 
 ## WebAssembly
 
-The crate builds for `wasm32-wasip2` and runs under [wasmtime](https://wasmtime.dev)
-47 or later. The engine build needs [wasi-sdk](https://github.com/WebAssembly/wasi-sdk)
-34 or later, with `WASI_SDK_PATH` pointing at it:
+The crate builds for `wasm32-wasip3` and runs under [wasmtime](https://wasmtime.dev)
+51 or later. The engine build needs [wasi-sdk](https://github.com/WebAssembly/wasi-sdk)
+34 or later, with `WASI_SDK_PATH` pointing at it, and the target needs Rust
+1.100 or later:
 
 ```
-rustup target add wasm32-wasip2
-WASI_SDK_PATH=/opt/wasi-sdk cargo test --target wasm32-wasip2
+rustup target add wasm32-wasip3
+WASI_SDK_PATH=/opt/wasi-sdk cargo test --target wasm32-wasip3
 ```
 
 The engine is built twice: `hermesc` and `shermes` for the host, which compile
