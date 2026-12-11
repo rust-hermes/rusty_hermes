@@ -200,6 +200,15 @@ pub type HermesHostObjectFinalizer = unsafe extern "C" fn(user_data: *mut c_void
 /// Called when NativeState is released.
 pub type HermesNativeStateFinalizer = unsafe extern "C" fn(data: *mut c_void);
 
+/// Called when the engine lets go of the memory given to
+/// `hermes__ArrayBuffer__NewExternal`. The binding owns `user_data` from the
+/// moment that function is called: on failure the finalizer has already run
+/// when null is returned. It runs exactly once, on whichever thread drops the
+/// last reference: the garbage collector's (which may be a background
+/// thread), the one destroying the runtime, or the one deleting the last
+/// [`HermesMutableBuffer`].
+pub type HermesExternalBufferFinalizer = unsafe extern "C" fn(user_data: *mut c_void);
+
 /// Event loop control: schedule a task. Takes ownership of `task`, which must
 /// eventually be run with `hermes__Task__Run` and/or freed with
 /// `hermes__Task__Delete`. May be called from any thread.
@@ -609,6 +618,18 @@ unsafe extern "C" {
     // -----------------------------------------------------------------------
 
     pub fn hermes__ArrayBuffer__New(rt: *mut HermesRt, size: usize) -> *mut c_void;
+
+    /// Wraps `len` bytes at `data` without copying them. The memory must stay
+    /// valid until `finalizer` is called with `user_data`. `data` may be null
+    /// only if `len` is 0. Returns null on failure, with the finalizer
+    /// already run.
+    pub fn hermes__ArrayBuffer__NewExternal(
+        rt: *mut HermesRt,
+        data: *mut u8,
+        len: usize,
+        finalizer: Option<HermesExternalBufferFinalizer>,
+        user_data: *mut c_void,
+    ) -> *mut c_void;
 
     pub fn hermes__ArrayBuffer__Size(rt: *mut HermesRt, buf: *const c_void) -> usize;
 

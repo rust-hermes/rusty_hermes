@@ -24,6 +24,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -516,6 +517,34 @@ class OwnedMutableBuffer : public jsi::MutableBuffer {
   explicit OwnedMutableBuffer(size_t size) : buf_(size, 0) {}
   size_t size() const override { return buf_.size(); }
   uint8_t* data() override { return buf_.data(); }
+};
+
+// Memory owned by the embedder. The engine and every HermesMutableBuffer
+// share this object through a shared_ptr, so the finalizer runs once, when
+// the last of them lets go.
+class ExternalMutableBuffer : public jsi::MutableBuffer {
+  uint8_t* data_;
+  size_t size_;
+  HermesExternalBufferFinalizer finalizer_;
+  void* user_data_;
+
+ public:
+  ExternalMutableBuffer(
+      uint8_t* data,
+      size_t size,
+      HermesExternalBufferFinalizer finalizer,
+      void* user_data)
+      : data_(data),
+        size_(size),
+        finalizer_(finalizer),
+        user_data_(user_data) {}
+  ExternalMutableBuffer(const ExternalMutableBuffer&) = delete;
+  ExternalMutableBuffer& operator=(const ExternalMutableBuffer&) = delete;
+  ~ExternalMutableBuffer() override {
+    if (finalizer_) finalizer_(user_data_);
+  }
+  size_t size() const override { return size_; }
+  uint8_t* data() override { return data_; }
 };
 
 class CNativeState : public jsi::NativeState {
@@ -1680,6 +1709,36 @@ struct HermesValue hermes__Runtime__CreateValueFromJsonUtf8(
 void* hermes__ArrayBuffer__New(HermesRt* hrt, size_t size) {
   HERMES_TRY
   auto buffer = std::make_shared<OwnedMutableBuffer>(size);
+  jsi::ArrayBuffer ab(*hrt->runtime, std::move(buffer));
+  return steal_pointer(std::move(ab));
+  HERMES_CATCH_PTR(hrt)
+}
+
+void* hermes__ArrayBuffer__NewExternal(
+    HermesRt* hrt,
+    uint8_t* data,
+    size_t len,
+    HermesExternalBufferFinalizer finalizer,
+    void* user_data) {
+  HERMES_TRY
+  std::shared_ptr<ExternalMutableBuffer> buffer;
+  try {
+    buffer = std::make_shared<ExternalMutableBuffer>(
+        data, len, finalizer, user_data);
+  } catch (...) {
+    // Nothing owns user_data yet.
+    if (finalizer) finalizer(user_data);
+    throw;
+  }
+  // From here on destroying `buffer` runs the finalizer, so every failure
+  // below releases the memory exactly once.
+  if (!data && len != 0) {
+    throw std::invalid_argument("external ArrayBuffer data is null");
+  }
+  // Hermes stores the length as uint32_t and would silently truncate it.
+  if (static_cast<uint64_t>(len) > std::numeric_limits<uint32_t>::max()) {
+    throw std::length_error("external ArrayBuffer is larger than 4 GiB");
+  }
   jsi::ArrayBuffer ab(*hrt->runtime, std::move(buffer));
   return steal_pointer(std::move(ab));
   HERMES_CATCH_PTR(hrt)
