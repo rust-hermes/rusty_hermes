@@ -60,6 +60,20 @@ impl<'rt> PropNameId<'rt> {
         self.rt
     }
 
+    /// Create a second handle to the same property name.
+    ///
+    /// The copy is independent of `self`: either can be dropped or consumed
+    /// with [`into_raw`](Self::into_raw) without affecting the other. This
+    /// avoids rebuilding a name from its string when the same name has to be
+    /// handed to several consumers that take it by value.
+    pub fn duplicate(&self) -> PropNameId<'rt> {
+        let pv = unsafe { hermes__PropNameID__Clone(self.rt.raw, self.pv) };
+        PropNameId {
+            pv: expect_handle(self.rt, pv, "PropNameId::duplicate"),
+            rt: self.rt,
+        }
+    }
+
     /// Get the UTF-8 string representation.
     pub fn to_rust_string(&self) -> Result<String> {
         read_utf8(self.rt.raw, "property name conversion", |len| unsafe {

@@ -388,6 +388,10 @@ unsafe extern "C" {
 
     pub fn hermes__PropNameID__ForSymbol(rt: *mut HermesRt, sym: *const c_void) -> *mut c_void;
 
+    /// Returns a new owned PropNameID naming the same property as the
+    /// borrowed `pni`. Release it with `hermes__PropNameID__Release`.
+    pub fn hermes__PropNameID__Clone(rt: *mut HermesRt, pni: *const c_void) -> *mut c_void;
+
     pub fn hermes__PropNameID__ToUtf8Alloc(
         rt: *mut HermesRt,
         pni: *const c_void,
