@@ -200,6 +200,10 @@ pub type HermesHostObjectFinalizer = unsafe extern "C" fn(user_data: *mut c_void
 /// Called when NativeState is released.
 pub type HermesNativeStateFinalizer = unsafe extern "C" fn(data: *mut c_void);
 
+/// Called when runtime data is released: when its entry is overwritten or the
+/// runtime is deleted.
+pub type HermesRuntimeDataDeleter = unsafe extern "C" fn(data: *mut c_void);
+
 /// Event loop control: schedule a task. Takes ownership of `task`, which must
 /// eventually be run with `hermes__Task__Run` and/or freed with
 /// `hermes__Task__Delete`. May be called from any thread.
@@ -256,6 +260,27 @@ unsafe extern "C" {
     ) -> *mut HermesRuntimeAlive;
     pub fn hermes__RuntimeAlive__IsAlive(handle: *const HermesRuntimeAlive) -> bool;
     pub fn hermes__RuntimeAlive__Delete(handle: *mut HermesRuntimeAlive);
+
+    /// Store `data` in the runtime under the UUID `hi:lo`, replacing any
+    /// entry already there. Always takes ownership of `data`: on failure
+    /// (returns false with a pending error) `deleter` has already run.
+    pub fn hermes__Runtime__SetData(
+        rt: *mut HermesRt,
+        hi: u64,
+        lo: u64,
+        data: *mut c_void,
+        deleter: HermesRuntimeDataDeleter,
+    ) -> bool;
+    /// Returns the data pointer, or null if nothing is stored under the key.
+    pub fn hermes__Runtime__GetData(rt: *mut HermesRt, hi: u64, lo: u64) -> *mut c_void;
+    /// Returns the data pointer only if it was stored with exactly
+    /// `expected_deleter`.
+    pub fn hermes__Runtime__GetDataIf(
+        rt: *mut HermesRt,
+        hi: u64,
+        lo: u64,
+        expected_deleter: HermesRuntimeDataDeleter,
+    ) -> *mut c_void;
 
     pub fn hermes__Runtime__HasPendingError(rt: *const HermesRt) -> bool;
     /// Returns the pending thrown JS value (owned), or undefined.
