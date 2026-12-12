@@ -101,12 +101,14 @@ impl Helpers {
     }
 }
 
+/// The URL the helper script is evaluated under. Code coverage results leave
+/// it out.
+pub(crate) const SOURCE_URL: &str = "<rusty_hermes helpers>";
+
 /// Build the helpers for `rt` and keep them in its runtime data. Called when
 /// the runtime is created; [`get`] retries if this failed.
 pub(crate) fn install(rt: &Runtime) -> Result<Rc<Helpers>> {
-    let helpers = rt
-        .eval_with_url(SOURCE, "<rusty_hermes helpers>")?
-        .into_object()?;
+    let helpers = rt.eval_with_url(SOURCE, SOURCE_URL)?.into_object()?;
     let constructor_factory = Persistent::new(helpers.get("constructorFactory")?.into_function()?);
     let enable = helpers.get("enableRejectionTracker")?;
     let enable_rejection_tracker = if enable.is_undefined() {

@@ -858,6 +858,13 @@ const uint8_t* hermes__GetBytecodeEpilogue(
 bool hermes__IsCodeCoverageProfilerEnabled(void);
 void hermes__EnableCodeCoverageProfiler(void);
 void hermes__DisableCodeCoverageProfiler(void);
+// Returns what the code coverage profiler recorded, for every live runtime,
+// as an allocated buffer (free with hermes__Free), or NULL on failure.
+// Encoding: `<runtimes>;` then per runtime the counted heap name,
+// `<entries>;` and the counted entries, where a counted string is
+// `<decimal byte length>:<bytes>` and each entry is upstream's
+// "<u32>:<u32>:<source>" string.
+char* hermes__GetExecutedFunctionsAlloc(size_t* out_len);
 
 // Per-runtime profiling
 void hermes__Runtime__RegisterForProfiling(HermesRt* rt);
