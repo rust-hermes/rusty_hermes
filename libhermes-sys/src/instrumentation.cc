@@ -107,6 +107,9 @@ class CallbackStreambuf final : public std::streambuf {
 
 // Run `write` against a std::ostream backed by `cb`. Returns false with a
 // pending error if the callback reported a failure.
+// C++ linkage for this helper, which can throw: MSVC's /EHsc assumes that
+// functions with C linkage never do, and drops the handlers around them.
+extern "C++" {
 static bool write_to_callback(
     HermesRt* hrt,
     HermesWriteCallback cb,
@@ -122,6 +125,7 @@ static bool write_to_callback(
   }
   return true;
 }
+} // extern "C++"
 
 bool hermes__Runtime__CreateSnapshotToStream(
     HermesRt* hrt,
