@@ -1,0 +1,5 @@
+error: variants `Abc` and `Other` both use the JS name "abc"
+ --> tests/ui/derive_duplicate_variant.rs:8:5
+  |
+8 |     Other,
+  |     ^^^^^

@@ -8,10 +8,16 @@ use rusty_hermes::{
     Function, HostObject, JsString, Object, PromiseRejectionTracker, PropNameId, Runtime, Value,
 };
 
-/// A runtime that lives for the rest of the test process, so closures can
-/// capture it and return its values with any lifetime.
-fn leaked_runtime() -> &'static Runtime {
-    Box::leak(Box::new(Runtime::new().unwrap()))
+/// Runs `f` with a second runtime that lives as long as `f` runs, then frees
+/// it. `f` gets it as `&'static`, so closures can capture it and return its
+/// values with any lifetime; everything that refers to it must be dropped
+/// before `f` returns (the runtimes and closures `f` creates are).
+fn with_foreign_runtime(f: impl FnOnce(&'static Runtime)) {
+    let other: &'static Runtime = Box::leak(Box::new(Runtime::new().unwrap()));
+    f(other);
+    // SAFETY: `other` came from `Box::leak` above, and nothing `f` created
+    // outlives `f`.
+    drop(unsafe { Box::from_raw(std::ptr::from_ref(other).cast_mut()) });
 }
 
 fn error_message(rt: &Runtime, code: &str) -> String {
@@ -27,25 +33,26 @@ fn error_message(rt: &Runtime, code: &str) -> String {
 
 #[test]
 fn closure_returning_a_foreign_value_throws() {
-    let rt = Runtime::new().unwrap();
-    let other = leaked_runtime();
-    let f = Function::from_closure(&rt, "foreign", 0, move |_rt, _this, _args| {
-        Ok(JsString::new(other, "from the other runtime")?.into())
-    })
-    .unwrap();
-    rt.global().set("foreign", f).unwrap();
-    let message = error_message(&rt, "foreign()");
-    assert!(message.contains("different runtime"), "{message}");
+    with_foreign_runtime(|other| {
+        let rt = Runtime::new().unwrap();
+        let f = Function::from_closure(&rt, "foreign", 0, move |_rt, _this, _args| {
+            Ok(JsString::new(other, "from the other runtime")?.into())
+        })
+        .unwrap();
+        rt.global().set("foreign", f).unwrap();
+        let message = error_message(&rt, "foreign()");
+        assert!(message.contains("different runtime"), "{message}");
 
-    // An object from the other runtime too, and the call from Rust fails.
-    let g = Function::from_closure(&rt, "foreignObject", 0, move |_rt, _this, _args| {
-        Ok(Object::new(other)?.into())
-    })
-    .unwrap();
-    assert!(g.call(&[]).is_err());
-    // Both runtimes still work.
-    assert_eq!(rt.eval("1 + 1").unwrap().as_number(), Some(2.0));
-    assert_eq!(other.eval("2 + 2").unwrap().as_number(), Some(4.0));
+        // An object from the other runtime too, and the call from Rust fails.
+        let g = Function::from_closure(&rt, "foreignObject", 0, move |_rt, _this, _args| {
+            Ok(Object::new(other)?.into())
+        })
+        .unwrap();
+        assert!(g.call(&[]).is_err());
+        // Both runtimes still work.
+        assert_eq!(rt.eval("1 + 1").unwrap().as_number(), Some(2.0));
+        assert_eq!(other.eval("2 + 2").unwrap().as_number(), Some(4.0));
+    });
 }
 
 #[test]
@@ -79,17 +86,18 @@ impl HostObject for ForeignHost {
 
 #[test]
 fn host_object_returning_foreign_values_throws() {
-    let rt = Runtime::new().unwrap();
-    let other = leaked_runtime();
-    let obj = Object::from_host_object(&rt, ForeignHost(other)).unwrap();
-    rt.global().set("host", obj).unwrap();
+    with_foreign_runtime(|other| {
+        let rt = Runtime::new().unwrap();
+        let obj = Object::from_host_object(&rt, ForeignHost(other)).unwrap();
+        rt.global().set("host", obj).unwrap();
 
-    assert_eq!(rt.eval("host.own").unwrap().as_number(), Some(1.0));
-    let message = error_message(&rt, "host.foreign");
-    assert!(message.contains("different runtime"), "{message}");
-    let message = error_message(&rt, "Object.keys(host)");
-    assert!(message.contains("different runtime"), "{message}");
-    assert_eq!(other.eval("2 + 2").unwrap().as_number(), Some(4.0));
+        assert_eq!(rt.eval("host.own").unwrap().as_number(), Some(1.0));
+        let message = error_message(&rt, "host.foreign");
+        assert!(message.contains("different runtime"), "{message}");
+        let message = error_message(&rt, "Object.keys(host)");
+        assert!(message.contains("different runtime"), "{message}");
+        assert_eq!(other.eval("2 + 2").unwrap().as_number(), Some(4.0));
+    });
 }
 
 // -- panics in engine callbacks (#44) --------------------------------------------------------

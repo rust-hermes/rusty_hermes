@@ -1,0 +1,5 @@
+error: `rename_all` on a variant renames its fields and needs a struct variant
+ --> tests/ui/derive_variant_rename_all_tuple.rs:5:5
+  |
+5 |     #[hermes(rename_all = "camelCase")]
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

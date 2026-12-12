@@ -192,6 +192,31 @@ let js_obj = rt.eval("({name: 'Bob', age: 25})").unwrap();
 let user: User = rusty_hermes::FromJs::from_js(&rt, &js_obj).unwrap();
 ```
 
+Named structs map to objects, newtypes to their inner value, tuple structs to
+arrays and unit structs to `null`. Enum unit variants map to strings and the
+other variants to `{"Variant": payload}`. `#[hermes(...)]` attributes adjust
+the mapping (the case rules are serde's):
+
+| Attribute | On | Effect |
+|---|---|---|
+| `rename_all = "camelCase"` | struct / enum | Renames all fields (struct) or all variants (enum). |
+| `rename = "name"` | field / variant | Uses `name` as the JS key or variant name. |
+| `rename_all = "..."` | struct variant | Renames the variant's fields. |
+| `default` / `default = "path"` | field | `FromJs` uses `Default::default()` / `path()` when the property is missing or `undefined`. |
+| `skip` | field | Never converted; `FromJs` fills it with `Default::default()` (or the `default` function). |
+
+```rust
+#[derive(IntoJs, FromJs)]
+#[hermes(rename_all = "camelCase")]
+struct Settings {
+    user_name: String,     // "userName"
+    #[hermes(default)]
+    verbose: bool,         // false when missing
+    #[hermes(skip)]
+    cache: Vec<u8>,        // not converted
+}
+```
+
 ## Errors
 
 JavaScript exceptions surface as `Error::JsException { message, name, stack }`.
