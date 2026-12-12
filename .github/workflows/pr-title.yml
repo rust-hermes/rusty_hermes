@@ -1,0 +1,21 @@
+name: PR title
+# Pull requests are squash-merged with their title as the commit message, and
+# release-plz reads those messages to pick versions and write changelogs, so
+# titles follow Conventional Commits: `type(scope)!: summary`.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+permissions: {}
+jobs:
+  conventional-commits:
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          types="feat|fix|perf|refactor|docs|test|build|ci|chore|revert|style"
+          re="^($types)(\([A-Za-z0-9_./,-]+\))?!?: [^ ]"
+          if [[ ! $TITLE =~ $re ]]; then
+            echo "::error::PR title \"$TITLE\" is not a Conventional Commit: use \`type(scope)!: summary\` with type one of ${types//|/, } (see CONTRIBUTING.md)."
+            exit 1
+          fi

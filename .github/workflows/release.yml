@@ -1,0 +1,114 @@
+name: Release
+# release-plz keeps a release PR open with the next versions and changelogs.
+# Merging that PR releases: when libhermes-sys has a new version, the
+# prebuilt engines are built from the merged commit and published as its
+# GitHub release first; then release-plz publishes the crates to crates.io and
+# tags them. See RELEASING.md.
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  plan:
+    if: github.repository_owner == 'rust-hermes'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      engines: ${{ steps.plan.outputs.engines }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "libhermes-sys") | .version')
+          # The test release-plz itself uses: does this commit come from a
+          # merged release PR, whose branch starts with release-plz-?
+          release_prs=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+            --jq '[.[] | select(.head.ref | startswith("release-plz-"))] | length')
+          release=false
+          engines=false
+          if (( release_prs > 0 )); then
+            release=true
+            if ! gh release view "libhermes-sys-v$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+              engines=true
+            fi
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "engines=$engines" >> "$GITHUB_OUTPUT"
+          echo "release=$release, build engines for libhermes-sys $version: $engines"
+
+  engines:
+    needs: plan
+    if: needs.plan.outputs.engines == 'true'
+    uses: ./.github/workflows/prebuilt.yml
+    with:
+      publish: true
+    permissions:
+      contents: write
+
+  release-plz-release:
+    name: Release-plz release
+    needs: [plan, engines]
+    if: >-
+      always() && needs.plan.outputs.release == 'true' &&
+      (needs.engines.result == 'success' || needs.engines.result == 'skipped')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - run: rustup update stable
+      # The published libhermes-sys checks downloaded engines against these.
+      - name: Add the engine checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "libhermes-sys-v${{ needs.plan.outputs.version }}" --repo "$GITHUB_REPOSITORY" \
+            --pattern SHA256SUMS --output - >> libhermes-sys/prebuilt.sha256
+          cat libhermes-sys/prebuilt.sha256
+      - name: Run release-plz
+        uses: release-plz/action@v0.5
+        with:
+          command: release
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+  release-plz-pr:
+    name: Release-plz PR
+    if: github.repository_owner == 'rust-hermes'
+    runs-on: ubuntu-24.04
+    permissions:
+      pull-requests: write
+      contents: write
+    concurrency:
+      group: release-plz-${{ github.ref }}
+      cancel-in-progress: false
+    env:
+      # cargo-semver-checks builds rustdoc for each crate, which needs no
+      # Hermes engine; this makes libhermes-sys's build script skip it.
+      DOCS_RS: "1"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - run: rustup update stable
+      - name: Run release-plz
+        uses: release-plz/action@v0.5
+        with:
+          command: release-pr
+        env:
+          # With a personal access token, CI runs on the release PR; with the
+          # default token, GitHub does not start workflows for it.
+          GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
