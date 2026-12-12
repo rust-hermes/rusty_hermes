@@ -37,12 +37,28 @@ These are one-time settings, made by a repository admin:
 - **Settings → General → Pull Requests:** allow squash merging with the
   *pull request title* as the default commit message, which is what
   release-plz reads.
-- **Secret `CARGO_REGISTRY_TOKEN`:** a crates.io API token that can publish
-  `libhermes-sys`, `rusty_hermes_macros` and `rusty_hermes`. Once all three
-  are published, crates.io [trusted publishing](https://crates.io/docs/trusted-publishing)
-  can replace it: add this repository's `release.yml` as a trusted publisher
-  for each crate, give the `release-plz-release` job `id-token: write`, and
-  delete the secret.
+- **Environment `release`** (Settings → Environments): limit its deployment
+  branches to `main`. The publishing job runs in it.
+- **crates.io trusted publishing**, which replaces a stored crates.io token.
+  crates.io can only configure it for a crate that is already published, so
+  first reserve the two names that are not, from a machine logged in to
+  crates.io as an owner (`cargo login`), with placeholder crates:
+
+  ```bash
+  for name in libhermes-sys rusty_hermes_macros; do
+    mkdir -p "/tmp/$name/src" && touch "/tmp/$name/src/lib.rs"
+    printf '[package]\nname = "%s"\nversion = "0.0.0"\nedition = "2024"\n' "$name" > "/tmp/$name/Cargo.toml"
+    printf 'description = "Reserved for rusty_hermes"\nlicense = "MIT"\n' >> "/tmp/$name/Cargo.toml"
+    (cd "/tmp/$name" && cargo publish)
+  done
+  ```
+
+  Then, for each of `libhermes-sys`, `rusty_hermes_macros` and
+  `rusty_hermes`, open the crate's **Settings → Trusted Publishing** on
+  crates.io and add GitHub with owner `rust-hermes`, repository
+  `rusty_hermes`, workflow `release.yml` and environment `release`. The
+  placeholders are older than the versions in the repository, so release-plz
+  publishes those as they are.
 - **Secret `RELEASE_PLZ_TOKEN`** (optional): a fine-grained personal access
   token with *Contents* and *Pull requests* read and write on this repository.
   Without it, release-plz uses the default token, and GitHub runs no CI on the

@@ -62,8 +62,14 @@ jobs:
       always() && needs.plan.outputs.release == 'true' &&
       (needs.engines.result == 'success' || needs.engines.result == 'skipped')
     runs-on: ubuntu-24.04
+    # crates.io trusted publishing accepts only this workflow file in this
+    # environment, whose deployment branches are limited to main.
+    environment: release
     permissions:
       contents: write
+      # Trusted publishing: release-plz exchanges the job's OIDC token for a
+      # short-lived crates.io token, so no crates.io token is stored.
+      id-token: write
     steps:
       - uses: actions/checkout@v5
         with:
@@ -83,7 +89,6 @@ jobs:
           command: release
         env:
           GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
   release-plz-pr:
     name: Release-plz PR
