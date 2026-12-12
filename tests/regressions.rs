@@ -345,7 +345,7 @@ impl HostObject for Counter {
     }
 
     fn property_names<'a>(&self, rt: &'a Runtime) -> rusty_hermes::Result<Vec<PropNameId<'a>>> {
-        Ok(vec![PropNameId::from_utf8(rt, "hits")])
+        Ok(vec![PropNameId::from_utf8(rt, "hits")?])
     }
 }
 

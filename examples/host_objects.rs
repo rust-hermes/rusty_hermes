@@ -36,12 +36,11 @@ impl HostObject for Store {
     }
 
     fn property_names<'a>(&self, rt: &'a Runtime) -> rusty_hermes::Result<Vec<PropNameId<'a>>> {
-        Ok(self
-            .map
+        self.map
             .borrow()
             .keys()
             .map(|k| PropNameId::from_utf8(rt, k))
-            .collect())
+            .collect()
     }
 }
 

@@ -647,6 +647,8 @@ unsafe extern "C" {
     ) -> bool;
 
     pub fn hermes__Object__GetPropertyNames(rt: *mut HermesRt, obj: *const c_void) -> *mut c_void;
+    /// Own enumerable string-keyed property names, like `Object.keys`.
+    pub fn hermes__Object__GetOwnKeys(rt: *mut HermesRt, obj: *const c_void) -> *mut c_void;
 
     pub fn hermes__Object__IsArray(rt: *mut HermesRt, obj: *const c_void) -> bool;
 

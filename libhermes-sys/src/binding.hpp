@@ -554,6 +554,8 @@ bool hermes__Object__HasProperty__PropNameID(
     bool* out);
 
 void* hermes__Object__GetPropertyNames(HermesRt* rt, const void* obj);
+// Own enumerable string-keyed property names, like `Object.keys`.
+void* hermes__Object__GetOwnKeys(HermesRt* rt, const void* obj);
 
 bool hermes__Object__IsArray(HermesRt* rt, const void* obj);
 bool hermes__Object__IsFunction(HermesRt* rt, const void* obj);

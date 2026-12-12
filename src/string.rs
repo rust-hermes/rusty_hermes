@@ -6,7 +6,7 @@ use libhermes_sys::*;
 
 use crate::error::{Error, Result, check_error};
 use crate::value::impl_handle;
-use crate::{Runtime, expect_handle, handle_result};
+use crate::{Runtime, handle_result};
 
 /// Read a UTF-8 buffer allocated by the binding into a `String`.
 ///
@@ -287,12 +287,15 @@ pub struct JsString<'rt> {
 
 impl<'rt> JsString<'rt> {
     /// Create a JS string from a Rust `&str`.
-    pub fn new(rt: &'rt Runtime, s: &str) -> Self {
+    ///
+    /// Fails with a `RangeError` if the string is longer than the engine
+    /// allows (about 2^28 code units).
+    pub fn new(rt: &'rt Runtime, s: &str) -> Result<Self> {
         let pv = unsafe { hermes__String__CreateFromUtf8(rt.raw, s.as_ptr(), s.len()) };
-        JsString {
-            pv: expect_handle(rt, pv, "JsString::new"),
+        Ok(JsString {
+            pv: handle_result(rt, pv, "JsString::new")?,
             rt,
-        }
+        })
     }
 
     /// Create a JS string from an ASCII `&str`.
@@ -312,12 +315,15 @@ impl<'rt> JsString<'rt> {
     ///
     /// Unlike [`new`](Self::new) this can build any JS string: unpaired
     /// surrogates are kept as they are.
-    pub fn from_utf16(rt: &'rt Runtime, units: &[u16]) -> Self {
+    ///
+    /// Fails with a `RangeError` if the string is longer than the engine
+    /// allows (about 2^28 code units).
+    pub fn from_utf16(rt: &'rt Runtime, units: &[u16]) -> Result<Self> {
         let pv = unsafe { hermes__String__CreateFromUtf16(rt.raw, units.as_ptr(), units.len()) };
-        JsString {
-            pv: expect_handle(rt, pv, "JsString::from_utf16"),
+        Ok(JsString {
+            pv: handle_result(rt, pv, "JsString::from_utf16")?,
             rt,
-        }
+        })
     }
 
     /// Extract the contents as a Rust `String`.
@@ -365,7 +371,7 @@ impl<'rt> JsString<'rt> {
     /// use rusty_hermes::{JsString, Runtime, StringData};
     ///
     /// let rt = Runtime::new().unwrap();
-    /// let s = JsString::new(&rt, "hello");
+    /// let s = JsString::new(&rt, "hello").unwrap();
     /// let mut units = 0;
     /// // SAFETY: the closure does not touch the runtime.
     /// unsafe { s.with_data(|chunk| units += chunk.len()) }.unwrap();

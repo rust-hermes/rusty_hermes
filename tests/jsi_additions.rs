@@ -160,9 +160,9 @@ fn native_failures_are_distinct_from_thrown_undefined() {
 fn string_length_counts_utf16_code_units() {
     let rt = Runtime::new().unwrap();
     // "é" is one UTF-16 unit, "😀" is two (a surrogate pair).
-    let s = JsString::new(&rt, "héllo😀");
+    let s = JsString::new(&rt, "héllo😀").unwrap();
     assert_eq!(s.length().unwrap(), 7);
-    assert_eq!(JsString::new(&rt, "").length().unwrap(), 0);
+    assert_eq!(JsString::new(&rt, "").unwrap().length().unwrap(), 0);
 }
 
 /// UTF-16 construction, extraction and in-place data access.
@@ -230,21 +230,27 @@ mod utf16 {
         let rt = Runtime::new().unwrap();
         for sample in SAMPLES {
             let utf16 = units(sample);
-            let s = JsString::from_utf16(&rt, &utf16);
+            let s = JsString::from_utf16(&rt, &utf16).unwrap();
             assert_eq!(s.length().unwrap(), utf16.len(), "{sample:?}");
             assert_eq!(s.to_utf16().unwrap(), utf16, "{sample:?}");
             assert_eq!(s.to_rust_string().unwrap(), sample);
             assert_eq!(s.to_rust_string_lossy().unwrap(), sample);
-            assert!(s.strict_equals(&JsString::new(&rt, sample)), "{sample:?}");
+            assert!(
+                s.strict_equals(&JsString::new(&rt, sample).unwrap()),
+                "{sample:?}"
+            );
             // And the other way: built from UTF-8, read as UTF-16.
-            assert_eq!(JsString::new(&rt, sample).to_utf16().unwrap(), utf16);
+            assert_eq!(
+                JsString::new(&rt, sample).unwrap().to_utf16().unwrap(),
+                utf16
+            );
         }
     }
 
     #[test]
     fn string_lone_surrogates_round_trip() {
         let rt = Runtime::new().unwrap();
-        let s = JsString::from_utf16(&rt, &LONE);
+        let s = JsString::from_utf16(&rt, &LONE).unwrap();
         assert_eq!(s.length().unwrap(), 4);
         assert_eq!(s.to_utf16().unwrap(), LONE);
         assert_eq!(string_data(&s).units, LONE);
@@ -269,7 +275,7 @@ mod utf16 {
     fn string_with_data_reports_the_representation() {
         let rt = Runtime::new().unwrap();
         for sample in SAMPLES {
-            let s = JsString::new(&rt, sample);
+            let s = JsString::new(&rt, sample).unwrap();
             let seen = string_data(&s);
             assert_eq!(seen.units, units(sample), "{sample:?}");
             if sample.is_empty() {
@@ -283,7 +289,7 @@ mod utf16 {
             }
         }
         // ASCII content given as UTF-16 is still stored as ASCII.
-        let seen = string_data(&JsString::from_utf16(&rt, &units("plain")));
+        let seen = string_data(&JsString::from_utf16(&rt, &units("plain")).unwrap());
         assert_eq!((seen.ascii_runs, seen.utf16_runs), (1, 0));
     }
 
@@ -300,7 +306,7 @@ mod utf16 {
                 }
             })
             .collect();
-        let s = JsString::from_utf16(&rt, &long);
+        let s = JsString::from_utf16(&rt, &long).unwrap();
         assert_eq!(s.to_utf16().unwrap(), long);
         assert_eq!(string_data(&s).units, long);
         assert_eq!(
@@ -339,7 +345,7 @@ mod utf16 {
     #[test]
     fn string_with_data_panic_resumes_after_the_engine_returns() {
         let rt = Runtime::new().unwrap();
-        let s = JsString::new(&rt, "héllo");
+        let s = JsString::new(&rt, "héllo").unwrap();
         let caught = catch_unwind(AssertUnwindSafe(|| {
             // SAFETY: the closure does not use the runtime.
             unsafe { s.with_data(|_| panic!("visitor failed")) }
@@ -356,17 +362,20 @@ mod utf16 {
         let rt = Runtime::new().unwrap();
         for sample in SAMPLES {
             let utf16 = units(sample);
-            let name = PropNameId::from_utf16(&rt, &utf16);
+            let name = PropNameId::from_utf16(&rt, &utf16).unwrap();
             assert_eq!(name.to_utf16().unwrap(), utf16, "{sample:?}");
             assert_eq!(name_data(&name).units, utf16, "{sample:?}");
             assert_eq!(name.to_rust_string().unwrap(), sample);
             assert_eq!(name.to_rust_string_lossy().unwrap(), sample);
             assert!(
-                name.equals(&PropNameId::from_utf8(&rt, sample)),
+                name.equals(&PropNameId::from_utf8(&rt, sample).unwrap()),
                 "{sample:?}"
             );
             assert_eq!(
-                PropNameId::from_utf8(&rt, sample).to_utf16().unwrap(),
+                PropNameId::from_utf8(&rt, sample)
+                    .unwrap()
+                    .to_utf16()
+                    .unwrap(),
                 utf16
             );
         }
@@ -375,7 +384,7 @@ mod utf16 {
     #[test]
     fn propname_lone_surrogates_round_trip() {
         let rt = Runtime::new().unwrap();
-        let name = PropNameId::from_utf16(&rt, &LONE);
+        let name = PropNameId::from_utf16(&rt, &LONE).unwrap();
         assert_eq!(name.to_utf16().unwrap(), LONE);
         assert_eq!(name_data(&name).units, LONE);
         assert_eq!(name.to_rust_string_lossy().unwrap(), "a\u{FFFD}b\u{FFFD}");
@@ -390,20 +399,21 @@ mod utf16 {
             .unwrap();
         assert_eq!(ok.as_bool(), Some(true));
 
-        let from_string = PropNameId::from_string(&rt, &JsString::from_utf16(&rt, &LONE)).unwrap();
+        let from_string =
+            PropNameId::from_string(&rt, &JsString::from_utf16(&rt, &LONE).unwrap()).unwrap();
         assert!(from_string.equals(&name));
     }
 
     #[test]
     fn propname_with_data_reports_the_representation() {
         let rt = Runtime::new().unwrap();
-        let seen = name_data(&PropNameId::from_utf8(&rt, "plain"));
+        let seen = name_data(&PropNameId::from_utf8(&rt, "plain").unwrap());
         assert_eq!((seen.ascii_runs, seen.utf16_runs), (1, 0));
-        let seen = name_data(&PropNameId::from_utf8(&rt, "naïve"));
+        let seen = name_data(&PropNameId::from_utf8(&rt, "naïve").unwrap());
         assert_eq!((seen.ascii_runs, seen.utf16_runs), (0, 1));
 
         let long = units(&"ключ😀".repeat(20_000));
-        let name = PropNameId::from_utf16(&rt, &long);
+        let name = PropNameId::from_utf16(&rt, &long).unwrap();
         assert_eq!(name.to_utf16().unwrap(), long);
         assert_eq!(name_data(&name).units, long);
     }
@@ -413,7 +423,7 @@ mod utf16 {
     #[test]
     fn propname_with_data_panic_resumes_after_the_engine_returns() {
         let rt = Runtime::new().unwrap();
-        let name = PropNameId::from_utf8(&rt, "key");
+        let name = PropNameId::from_utf8(&rt, "key").unwrap();
         let caught = catch_unwind(AssertUnwindSafe(|| {
             // SAFETY: the closure does not use the runtime.
             unsafe { name.with_data(|_| panic!("visitor failed")) }
@@ -441,7 +451,7 @@ fn value_is_integer() {
 #[test]
 fn propnameid_duplicate_names_the_same_property() {
     let rt = Runtime::new().unwrap();
-    let name = PropNameId::from_utf8(&rt, "héllo😀");
+    let name = PropNameId::from_utf8(&rt, "héllo😀").unwrap();
     let dup = name.duplicate();
 
     assert!(dup.equals(&name));
@@ -449,9 +459,9 @@ fn propnameid_duplicate_names_the_same_property() {
     assert_eq!(dup.unique_id(), name.unique_id());
     assert_eq!(dup.to_rust_string().unwrap(), "héllo😀");
     assert!(std::ptr::eq(dup.runtime(), &rt));
-    assert!(!dup.equals(&PropNameId::from_utf8(&rt, "other")));
+    assert!(!dup.equals(&PropNameId::from_utf8(&rt, "other").unwrap()));
 
-    let empty = PropNameId::from_utf8(&rt, "").duplicate();
+    let empty = PropNameId::from_utf8(&rt, "").unwrap().duplicate();
     assert_eq!(empty.to_rust_string().unwrap(), "");
 }
 
@@ -460,7 +470,7 @@ fn propnameid_duplicate_outlives_the_original() {
     let rt = Runtime::new().unwrap();
     let obj = rt.eval("({ answer: 42 })").unwrap().into_object().unwrap();
 
-    let name = PropNameId::from_utf8(&rt, "answer");
+    let name = PropNameId::from_utf8(&rt, "answer").unwrap();
     let dup = name.duplicate();
     drop(name);
     // Collect so that a duplicate sharing the original's handle would dangle.
@@ -495,7 +505,7 @@ fn propnameid_duplicate_of_symbol_name() {
 
     // The copy still names the symbol, not the string "tag".
     assert!(dup.equals(&PropNameId::from_symbol(&rt, &sym).unwrap()));
-    assert!(!dup.equals(&PropNameId::from_utf8(&rt, "tag")));
+    assert!(!dup.equals(&PropNameId::from_utf8(&rt, "tag").unwrap()));
     assert_eq!(
         obj.get_with_propname(&dup)
             .unwrap()
@@ -514,8 +524,8 @@ impl HostObject for RepeatedNames {
     }
 
     fn property_names<'a>(&self, rt: &'a Runtime) -> rusty_hermes::Result<Vec<PropNameId<'a>>> {
-        let first = PropNameId::from_utf8(rt, "first");
-        let second = PropNameId::from_utf8(rt, "second");
+        let first = PropNameId::from_utf8(rt, "first")?;
+        let second = PropNameId::from_utf8(rt, "second")?;
         // Every entry is consumed by the engine; `first` and `second` are
         // dropped here, so the list holds three independent handles.
         Ok(vec![
@@ -538,7 +548,7 @@ fn propnameid_duplicates_are_consumed_independently() {
     }
 
     // Dropping duplicates leaves the original usable.
-    let name = PropNameId::from_utf8(&rt, "first");
+    let name = PropNameId::from_utf8(&rt, "first").unwrap();
     for _ in 0..100 {
         drop(name.duplicate());
     }
@@ -554,7 +564,10 @@ fn array_push() {
     let rt = Runtime::new().unwrap();
     let arr = Array::new(&rt, 0).unwrap();
     let len = arr
-        .push(&[Value::from_number(&rt, 1.0), JsString::new(&rt, "a").into()])
+        .push(&[
+            Value::from_number(&rt, 1.0),
+            JsString::new(&rt, "a").unwrap().into(),
+        ])
         .unwrap();
     assert_eq!(len, 2);
     assert_eq!(arr.push(&[]).unwrap(), 2);
@@ -628,7 +641,7 @@ fn host_fn_survives_gc_while_the_handle_is_alive() {
     let rt = Runtime::new().unwrap();
     let text = String::from("still here");
     let f = Function::from_closure(&rt, "f", 0, move |rt, _, _| {
-        Ok(JsString::new(rt, &text).into())
+        Ok(JsString::new(rt, &text)?.into())
     })
     .unwrap();
     let host_fn = f.host_fn().unwrap();
@@ -1673,7 +1686,7 @@ fn object_for_id_is_none_for_unknown_and_non_object_ids() {
     assert!(rt.object_for_id(u64::MAX).is_none());
 
     // A string has an ID too, but it is not an object.
-    let s = JsString::new(&rt, "not an object");
+    let s = JsString::new(&rt, "not an object").unwrap();
     assert!(rt.object_for_id(s.unique_id()).is_none());
 }
 
