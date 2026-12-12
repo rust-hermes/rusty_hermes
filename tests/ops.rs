@@ -268,3 +268,175 @@ fn hermes_op_panic_becomes_js_error() {
     // The runtime is still usable afterwards.
     assert_eq!(rt.eval("1 + 1").unwrap().as_number(), Some(2.0));
 }
+
+// -- raw identifiers (#51) ----------------------------------------------------
+
+#[hermes_op]
+fn r#type(a: f64) -> String {
+    format!("type:{a}")
+}
+
+#[test]
+fn hermes_op_raw_ident_js_name() {
+    assert_eq!(r#type::NAME, "type");
+    let rt = Runtime::new().unwrap();
+    r#type::register(&rt).unwrap();
+    let val = rt.eval("type(1)").unwrap().to_rust_string().unwrap();
+    assert_eq!(val, "type:1");
+    let has_raw = rt
+        .eval("Object.getOwnPropertyNames(globalThis).includes('r#type')")
+        .unwrap();
+    assert_eq!(has_raw.as_bool(), Some(false));
+}
+
+// -- the op name does not occupy the value namespace (#49) ---------------------
+
+#[test]
+fn hermes_op_name_usable_as_local() {
+    // `add` and `total` are ops in scope; these must be fresh bindings.
+    let add = 3.0_f64;
+    let total = add + 1.0;
+    assert_eq!(total, 4.0);
+    assert_eq!(add::call(add, total), 7.0);
+}
+
+#[hermes_op]
+fn id(id: f64) -> f64 {
+    id
+}
+
+#[hermes_op]
+fn area(add: f64, total: f64) -> f64 {
+    add * total
+}
+
+#[test]
+fn hermes_op_param_named_like_an_op() {
+    assert_eq!(id::call(5.0), 5.0);
+    assert_eq!(area::call(2.0, 3.0), 6.0);
+    let rt = Runtime::new().unwrap();
+    id::register(&rt).unwrap();
+    area::register(&rt).unwrap();
+    assert_eq!(
+        rt.eval("id(4) + area(2, 5)").unwrap().as_number(),
+        Some(14.0)
+    );
+}
+
+#[hermes_op]
+fn fact(n: f64) -> f64 {
+    if n <= 1.0 { 1.0 } else { n * fact(n - 1.0) }
+}
+
+#[test]
+fn hermes_op_recursive() {
+    assert_eq!(fact::call(5.0), 120.0);
+    let rt = Runtime::new().unwrap();
+    fact::register(&rt).unwrap();
+    assert_eq!(rt.eval("fact(6)").unwrap().as_number(), Some(720.0));
+}
+
+/// Ops named like the locals of the expansion, next to items with the same
+/// names in the value namespace.
+mod expansion_names {
+    #![allow(non_upper_case_globals, non_camel_case_types, dead_code)]
+    use rusty_hermes::hermes_op;
+
+    const v: f64 = -1.0;
+    const e: f64 = -1.0;
+    const args: f64 = -1.0;
+    const result: f64 = -1.0;
+
+    #[hermes_op]
+    pub fn f(a: f64) -> f64 {
+        a + 1.0
+    }
+    #[hermes_op]
+    pub fn e(a: f64) -> f64 {
+        a + 2.0
+    }
+    #[hermes_op]
+    pub fn payload(a: f64) -> f64 {
+        a + 3.0
+    }
+    #[hermes_op]
+    pub fn result(a: f64) -> f64 {
+        a + 4.0
+    }
+}
+
+#[test]
+fn hermes_op_named_like_expansion_locals() {
+    use expansion_names::{e, f, payload, result};
+    let rt = Runtime::new().unwrap();
+    f::register(&rt).unwrap();
+    e::register(&rt).unwrap();
+    payload::register(&rt).unwrap();
+    result::register_on(&rt.global()).unwrap();
+    let val = rt.eval("f(0) + e(0) + payload(0) + result(0)").unwrap();
+    assert_eq!(val.as_number(), Some(10.0));
+}
+
+// -- parameters named like the trampoline's internals (#52) --------------------
+
+#[hermes_op]
+#[allow(clippy::too_many_arguments)]
+fn internals(
+    __rt: f64,
+    __this: f64,
+    __args: f64,
+    __argc: f64,
+    __user_data: f64,
+    __args_slice: f64,
+    __undef: f64,
+    __result: f64,
+) -> f64 {
+    __rt + __this + __args + __argc + __user_data + __args_slice + __undef + __result
+}
+
+#[test]
+fn hermes_op_params_named_like_internals() {
+    let rt = Runtime::new().unwrap();
+    internals::register(&rt).unwrap();
+    let val = rt.eval("internals(1, 2, 3, 4, 5, 6, 7, 8)").unwrap();
+    assert_eq!(val.as_number(), Some(36.0));
+}
+
+// -- attributes reach the right items (#52) -----------------------------------
+
+mod attributes {
+    #![deny(warnings)]
+    use rusty_hermes::hermes_op;
+
+    /// A deprecated op: the expansion itself must not trip the lint.
+    #[hermes_op]
+    #[deprecated = "use something else"]
+    pub fn old(a: f64) -> f64 {
+        a
+    }
+
+    /// `expect` must be fulfilled by the body and not leak elsewhere.
+    #[hermes_op]
+    #[expect(unused_variables)]
+    pub fn ignores(a: f64, unused: f64) -> f64 {
+        a
+    }
+
+    /// `cfg` removes the whole op, not just `call`.
+    #[hermes_op]
+    #[cfg(any())]
+    pub fn gone(a: f64) -> f64 {
+        a
+    }
+}
+
+#[test]
+#[allow(deprecated)]
+fn hermes_op_attributes() {
+    use attributes::{ignores, old};
+    assert_eq!(old::call(1.0), 1.0);
+    assert_eq!(ignores::call(2.0, 3.0), 2.0);
+    let rt = Runtime::new().unwrap();
+    old::register(&rt).unwrap();
+    assert_eq!(rt.eval("old(4)").unwrap().as_number(), Some(4.0));
+}

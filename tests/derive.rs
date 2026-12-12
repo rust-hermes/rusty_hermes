@@ -370,3 +370,101 @@ fn roundtrip_btreeset() {
     let set2: std::collections::BTreeSet<i32> = rusty_hermes::FromJs::from_js(&rt, &val).unwrap();
     assert_eq!(set2, [10, 20, 30].into_iter().collect());
 }
+
+// -- raw identifiers (#40) -----------------------------------------------------
+
+#[derive(IntoJs, FromJs, Debug, PartialEq)]
+struct RawFields {
+    r#type: f64,
+    r#async: bool,
+}
+
+#[allow(non_camel_case_types)]
+#[derive(IntoJs, FromJs, Debug, PartialEq)]
+enum RawVariants {
+    r#type,
+    r#match { r#ref: f64 },
+    r#async(f64),
+}
+
+fn js_keys(rt: &Runtime, val: rusty_hermes::Value<'_>) -> String {
+    rt.global().set("__keys_of", val).unwrap();
+    rt.eval("Object.keys(__keys_of).join()")
+        .unwrap()
+        .to_rust_string()
+        .unwrap()
+}
+
+#[test]
+fn raw_ident_fields_use_unraw_keys() {
+    let rt = Runtime::new().unwrap();
+    let val = RawFields {
+        r#type: 1.0,
+        r#async: true,
+    }
+    .into_js(&rt)
+    .unwrap();
+    assert_eq!(js_keys(&rt, val), "type,async");
+
+    let from = rt.eval("({type: 2, async: false})").unwrap();
+    assert_eq!(
+        RawFields::from_js(&rt, &from).unwrap(),
+        RawFields {
+            r#type: 2.0,
+            r#async: false
+        }
+    );
+}
+
+#[test]
+fn raw_ident_variants_use_unraw_names() {
+    let rt = Runtime::new().unwrap();
+    let unit = RawVariants::r#type.into_js(&rt).unwrap();
+    assert_eq!(unit.to_rust_string().unwrap(), "type");
+
+    let val = RawVariants::r#match { r#ref: 1.0 }.into_js(&rt).unwrap();
+    rt.global().set("__m", val).unwrap();
+    let s = rt
+        .eval("JSON.stringify(__m)")
+        .unwrap()
+        .to_rust_string()
+        .unwrap();
+    assert_eq!(s, r#"{"match":{"ref":1}}"#);
+
+    let cases = [
+        ("'type'", RawVariants::r#type),
+        ("({match: {ref: 3}})", RawVariants::r#match { r#ref: 3.0 }),
+        ("({async: 4})", RawVariants::r#async(4.0)),
+    ];
+    for (src, expected) in cases {
+        let v = rt.eval(src).unwrap();
+        assert_eq!(RawVariants::from_js(&rt, &v).unwrap(), expected, "{src}");
+    }
+}
+
+// Variant fields named like the derive's own locals.
+#[derive(IntoJs, FromJs, Debug, PartialEq)]
+enum LocalNames {
+    V { rt: f64, inner: f64, outer: f64 },
+}
+
+#[test]
+fn variant_fields_named_like_derive_locals() {
+    let rt = Runtime::new().unwrap();
+    let val = LocalNames::V {
+        rt: 1.0,
+        inner: 2.0,
+        outer: 3.0,
+    }
+    .into_js(&rt)
+    .unwrap();
+    let back = LocalNames::from_js(&rt, &val).unwrap();
+    assert_eq!(
+        back,
+        LocalNames::V {
+            rt: 1.0,
+            inner: 2.0,
+            outer: 3.0
+        }
+    );
+}

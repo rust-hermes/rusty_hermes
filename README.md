@@ -57,8 +57,13 @@ let caught = rt.eval("try { divide(1, 0) } catch (e) { e instanceof RangeError }
 assert_eq!(caught.as_bool(), Some(true));
 ```
 
-Note that the attribute replaces the function with a struct of the same name
-(`divide::call`, `divide::register`, ...), the same way deno's `#[op2]` does.
+Note that the attribute replaces the function with an uninhabited type of
+the same name (`divide::call`, `divide::register`, ...). The type takes no
+space in the value namespace, so the op's name can still be used for local
+variables and parameters. Call the op from Rust with `divide::call(..)`;
+inside its own body, a recursive op can call itself by name. Raw identifiers
+lose their `r#` prefix in JS (`fn r#type` is registered as `type`).
+`unsafe`, `const`, `async`, `extern` and generic functions are rejected.
 
 ## Closures and host objects
 
