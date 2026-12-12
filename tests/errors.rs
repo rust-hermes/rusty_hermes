@@ -8,7 +8,7 @@ use rusty_hermes::{Error, Function, Runtime, Value};
 /// error with `?`.
 fn install_call_it(rt: &Runtime) {
     let call = Function::from_closure(rt, "callIt", 1, |_rt, _this, args| {
-        args[0].duplicate().into_function()?.call(&[])
+        args[0].duplicate()?.into_function()?.call(&[])
     })
     .unwrap();
     rt.global().set("callIt", call).unwrap();

@@ -298,18 +298,18 @@ impl<'rt> Value<'rt> {
 
     /// Create a second handle to the same value. Pointer types get a new
     /// engine handle; primitives are copied inline.
-    pub fn duplicate(&self) -> Value<'rt> {
+    ///
+    /// Fails only if the engine cannot allocate the handle.
+    pub fn duplicate(&self) -> Result<Value<'rt>> {
         if is_pointer_kind(self.raw.kind) {
             let raw = unsafe { hermes__Value__Clone(self.rt.raw, &self.raw) };
-            if let Err(e) = check_error(self.rt.raw) {
-                panic!("rusty_hermes: failed to clone a JS value handle: {e}");
-            }
-            Value { raw, rt: self.rt }
+            check_error(self.rt.raw)?;
+            Ok(Value { raw, rt: self.rt })
         } else {
-            Value {
+            Ok(Value {
                 raw: self.raw,
                 rt: self.rt,
-            }
+            })
         }
     }
 
@@ -372,17 +372,15 @@ impl std::fmt::Debug for Value<'_> {
     }
 }
 
-/// Clone a pointer handle of the given kind, panicking on out-of-memory.
-pub(crate) fn clone_pv(rt: &Runtime, kind: i32, pv: *mut c_void) -> *mut c_void {
+/// Clone a pointer handle of the given kind.
+pub(crate) fn clone_pv(rt: &Runtime, kind: i32, pv: *mut c_void) -> Result<*mut c_void> {
     let raw = HermesValue {
         kind,
         data: HermesValueData { pointer: pv },
     };
     let cloned = unsafe { hermes__Value__Clone(rt.raw, &raw) };
-    if let Err(e) = check_error(rt.raw) {
-        panic!("rusty_hermes: failed to clone a JS handle: {e}");
-    }
-    unsafe { cloned.data.pointer }
+    check_error(rt.raw)?;
+    Ok(unsafe { cloned.data.pointer })
 }
 
 /// Borrow the raw values of `args`, checking that each belongs to `rt`.
@@ -393,13 +391,22 @@ pub(crate) fn raw_args(rt: &Runtime, args: &[Value<'_>]) -> Result<Vec<HermesVal
 }
 
 /// Implement the surface shared by every pointer handle type: `runtime()`,
-/// `duplicate()`, `Drop`, and the conversions to and from [`Value`].
+/// `duplicate()`, `strict_equals()`, `unique_id()`, `Drop`, `Debug` and the
+/// conversions to and from [`Value`].
 ///
 /// `$what` is the noun used in the generated docs, `$kind` the raw value kind
 /// the handle is wrapped as, `$release` the FFI release function and `$into`
-/// the [`Value`] method that performs the checked conversion.
+/// the [`Value`] method that performs the checked conversion. `strict_equals`
+/// and `unique_id` name the FFI functions behind the methods of the same
+/// name. `debug = pointer` formats the handle as `Type(0x...)`; otherwise
+/// `debug` is a `fn(&Self, &mut Formatter) -> fmt::Result` closure.
 macro_rules! impl_handle {
-    ($ty:ident, $what:literal, $kind:expr, $release:path, $into:ident) => {
+    (
+        $ty:ident, $what:literal, $kind:expr, $release:path, $into:ident,
+        strict_equals = $eq:path,
+        unique_id = $id:path,
+        debug = $($debug:tt)+
+    ) => {
         impl<'rt> $ty<'rt> {
             #[doc = concat!("The runtime this ", $what, " belongs to.")]
             pub fn runtime(&self) -> &'rt $crate::Runtime {
@@ -407,17 +414,39 @@ macro_rules! impl_handle {
             }
 
             #[doc = concat!("Create a second handle to the same ", $what, ".")]
-            pub fn duplicate(&self) -> $ty<'rt> {
-                $ty {
-                    pv: $crate::value::clone_pv(self.rt, $kind, self.pv),
+            ///
+            /// Fails only if the engine cannot allocate the handle.
+            pub fn duplicate(&self) -> $crate::Result<$ty<'rt>> {
+                Ok($ty {
+                    pv: $crate::value::clone_pv(self.rt, $kind, self.pv)?,
                     rt: self.rt,
-                }
+                })
+            }
+
+            #[doc = concat!("JS `===` with another ", $what, ". Handles from different")]
+            /// runtimes are never equal.
+            pub fn strict_equals(&self, other: &$ty<'rt>) -> bool {
+                ::std::ptr::eq(self.rt.raw, other.rt.raw)
+                    && $crate::error::clear_pending(self.rt.raw, unsafe {
+                        $eq(self.rt.raw, self.pv, other.pv)
+                    })
+            }
+
+            #[doc = concat!("Get the unique ID for this ", $what, " (Hermes-specific).")]
+            pub fn unique_id(&self) -> u64 {
+                $crate::error::clear_pending(self.rt.raw, unsafe { $id(self.rt.raw, self.pv) })
             }
         }
 
         impl Drop for $ty<'_> {
             fn drop(&mut self) {
                 unsafe { $release(self.pv) }
+            }
+        }
+
+        impl ::std::fmt::Debug for $ty<'_> {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                $crate::value::impl_handle!(@debug $ty, self, f, $($debug)+)
             }
         }
 
@@ -441,5 +470,12 @@ macro_rules! impl_handle {
             }
         }
     };
+    (@debug $ty:ident, $this:ident, $f:ident, pointer) => {
+        write!($f, concat!(stringify!($ty), "({:?})"), $this.pv)
+    };
+    (@debug $ty:ident, $this:ident, $f:ident, $debug:expr) => {{
+        let debug: fn(&$ty<'_>, &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result = $debug;
+        debug($this, $f)
+    }};
 }
 pub(crate) use impl_handle;

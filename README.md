@@ -87,6 +87,25 @@ assert_eq!(rt.eval("hit(); hit()").unwrap().as_number(), Some(2.0));
 Implement the `HostObject` trait and pass it to `Object::from_host_object` to
 back property reads, writes and enumeration with Rust code.
 
+## Property access
+
+`Object::get`, `set`, `has` and `delete` take any `PropertyKey`: a `&str` or
+`String`, a `PropNameId`, a `JsString`, a `Symbol`, a `Value` (computed
+access, `obj[key]`) or a `u32` index. On hot paths, create a `PropNameId` once
+and reuse it, so no JS string is made per access:
+
+```rust
+use rusty_hermes::{Object, PropNameId, Runtime};
+
+let rt = Runtime::new().unwrap();
+let obj = Object::new(&rt).unwrap();
+obj.set("answer", 42).unwrap();
+let key = PropNameId::from_utf8(&rt, "answer").unwrap();
+assert_eq!(obj.get(&key).unwrap().as_number(), Some(42.0));
+obj.set(0, "first").unwrap();
+assert!(obj.has("0").unwrap());
+```
+
 ## Persistent handles, constructors and rejections
 
 Handles borrow the runtime for their lifetime. To keep a value across borrows,
@@ -138,6 +157,13 @@ than the engine's limit (about 2^28 code units) is reported as a `RangeError`
 by `JsString::new`, `IntoJs` and the setters that use them, not a panic. A
 `stack` carried by an `Error::JsException` (see `Error::with_stack`) becomes
 the `stack` property of the error object when it is thrown into JavaScript.
+Using a handle or key with a runtime it does not belong to fails with
+`Error::WrongRuntime`; rejected arguments (such as a range outside a buffer)
+with `Error::InvalidArgument`, failed file or stream writes with `Error::Io`,
+and a `#[derive(FromJs)]` enum given an unknown variant name with
+`Error::UnknownVariant`. `Error` is `#[non_exhaustive]`. Constructors and
+`duplicate()` return `Result` too; they fail only if the engine cannot
+allocate the handle.
 Errors returned from ops, closures and host objects are thrown into JavaScript
 as exceptions of the matching class, so `try`/`catch` and promise rejection
 behave as expected. Panics inside host code are caught and thrown as errors,
@@ -149,7 +175,8 @@ instance.
 - All JS handles carry a `'rt` lifetime tied to their `Runtime`, so they
   cannot outlive it.
 - Every handle, including primitives, records its runtime. Using a value with
-  a different runtime returns an error instead of corrupting the engine.
+  a different runtime returns `Error::WrongRuntime` instead of corrupting the
+  engine.
 - `ArrayBuffer` bytes are copied in and out with `read`, `write` and `to_vec`.
   In-place access is `[Cell<u8>]`, because JavaScript may write to the bytes
   while the runtime runs: safely through a `MutableBuffer`, which keeps the

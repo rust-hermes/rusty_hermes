@@ -391,8 +391,8 @@ mod utf16 {
         assert_eq!(name.to_rust_string().unwrap(), "a\u{FFFD}b\u{FFFD}");
 
         // The name addresses the property JS knows under the same code units.
-        let obj = Object::new(&rt);
-        obj.set_with_propname(&name, 7).unwrap();
+        let obj = Object::new(&rt).unwrap();
+        obj.set(&name, 7).unwrap();
         rt.global().set("o", obj).unwrap();
         let ok = rt
             .eval("o['a\\uD83Db\\uDE00'] === 7 && Object.keys(o)[0].charCodeAt(1) === 0xD83D")
@@ -452,7 +452,7 @@ fn value_is_integer() {
 fn propnameid_duplicate_names_the_same_property() {
     let rt = Runtime::new().unwrap();
     let name = PropNameId::from_utf8(&rt, "héllo😀").unwrap();
-    let dup = name.duplicate();
+    let dup = name.duplicate().unwrap();
 
     assert!(dup.equals(&name));
     assert!(name.equals(&dup));
@@ -461,7 +461,7 @@ fn propnameid_duplicate_names_the_same_property() {
     assert!(std::ptr::eq(dup.runtime(), &rt));
     assert!(!dup.equals(&PropNameId::from_utf8(&rt, "other").unwrap()));
 
-    let empty = PropNameId::from_utf8(&rt, "").unwrap().duplicate();
+    let empty = PropNameId::from_utf8(&rt, "").unwrap().duplicate().unwrap();
     assert_eq!(empty.to_rust_string().unwrap(), "");
 }
 
@@ -471,22 +471,19 @@ fn propnameid_duplicate_outlives_the_original() {
     let obj = rt.eval("({ answer: 42 })").unwrap().into_object().unwrap();
 
     let name = PropNameId::from_utf8(&rt, "answer").unwrap();
-    let dup = name.duplicate();
+    let dup = name.duplicate().unwrap();
     drop(name);
     // Collect so that a duplicate sharing the original's handle would dangle.
     rt.collect_garbage("test").unwrap();
 
     assert_eq!(dup.to_rust_string().unwrap(), "answer");
-    assert_eq!(obj.get_with_propname(&dup).unwrap().as_number(), Some(42.0));
+    assert_eq!(obj.get(&dup).unwrap().as_number(), Some(42.0));
 
     // A duplicate of a duplicate is just as independent.
-    let again = dup.duplicate();
+    let again = dup.duplicate().unwrap();
     drop(dup);
     rt.collect_garbage("test").unwrap();
-    assert_eq!(
-        obj.get_with_propname(&again).unwrap().as_number(),
-        Some(42.0)
-    );
+    assert_eq!(obj.get(&again).unwrap().as_number(), Some(42.0));
 }
 
 #[test]
@@ -500,17 +497,14 @@ fn propnameid_duplicate_of_symbol_name() {
     let sym = rt.eval("sym").unwrap().into_symbol().unwrap();
 
     let name = PropNameId::from_symbol(&rt, &sym).unwrap();
-    let dup = name.duplicate();
+    let dup = name.duplicate().unwrap();
     drop(name);
 
     // The copy still names the symbol, not the string "tag".
     assert!(dup.equals(&PropNameId::from_symbol(&rt, &sym).unwrap()));
     assert!(!dup.equals(&PropNameId::from_utf8(&rt, "tag").unwrap()));
     assert_eq!(
-        obj.get_with_propname(&dup)
-            .unwrap()
-            .to_rust_string()
-            .unwrap(),
+        obj.get(&dup).unwrap().to_rust_string().unwrap(),
         "by symbol"
     );
 }
@@ -529,9 +523,9 @@ impl HostObject for RepeatedNames {
         // Every entry is consumed by the engine; `first` and `second` are
         // dropped here, so the list holds three independent handles.
         Ok(vec![
-            first.duplicate(),
-            second.duplicate(),
-            first.duplicate(),
+            first.duplicate().unwrap(),
+            second.duplicate().unwrap(),
+            first.duplicate().unwrap(),
         ])
     }
 }
@@ -550,11 +544,11 @@ fn propnameid_duplicates_are_consumed_independently() {
     // Dropping duplicates leaves the original usable.
     let name = PropNameId::from_utf8(&rt, "first").unwrap();
     for _ in 0..100 {
-        drop(name.duplicate());
+        drop(name.duplicate().unwrap());
     }
     rt.collect_garbage("test").unwrap();
     assert_eq!(name.to_rust_string().unwrap(), "first");
-    assert_eq!(obj.get_with_propname(&name).unwrap().as_number(), Some(1.0));
+    assert_eq!(obj.get(&name).unwrap().as_number(), Some(1.0));
 }
 
 // -- Array --------------------------------------------------------------------
@@ -901,7 +895,7 @@ fn array_buffer_from_vec_shares_the_allocation() {
     // writes through a view taken beforehand.
     let cells = unsafe { buf.data() };
     let global = rt.global();
-    global.set("buf", buf.duplicate()).unwrap();
+    global.set("buf", buf.duplicate().unwrap()).unwrap();
     let sum = rt
         .eval("var view = new Uint8Array(buf); buf.byteLength * 100 + view[0] + view[1] + view[2] + view[3]")
         .unwrap();
@@ -2061,7 +2055,7 @@ fn uint8array_derefs_to_typed_array() {
     assert_eq!(arr.to_vec().unwrap(), arr.to_bytes().unwrap());
     assert!(std::ptr::eq(arr.runtime(), &rt));
 
-    let dup = arr.duplicate();
+    let dup = arr.duplicate().unwrap();
     dup.write(0, &[9]).unwrap();
     assert_eq!(arr.to_vec().unwrap(), vec![9, 2, 3]);
     let as_typed: rusty_hermes::TypedArray = dup.into();
@@ -2073,7 +2067,7 @@ fn borrowed_handles_convert_into_js() {
     let rt = Runtime::new().unwrap();
     let global = rt.global();
     let sym = rt.eval("Symbol('s')").unwrap().into_symbol().unwrap();
-    let big = rusty_hermes::BigInt::from_i64(&rt, 7);
+    let big = rusty_hermes::BigInt::from_i64(&rt, 7).unwrap();
     let buf = ArrayBuffer::new(&rt, 2).unwrap();
     let bytes = Uint8Array::from_bytes(&rt, &[5]).unwrap();
     let typed: rusty_hermes::TypedArray = Uint8Array::from_bytes(&rt, &[6]).unwrap().into();

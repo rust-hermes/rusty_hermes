@@ -10,7 +10,7 @@ fn main() {
     let rt = Runtime::new().expect("failed to create Hermes runtime");
 
     // Create a prototype object with a method
-    let animal = Object::new(&rt);
+    let animal = Object::new(&rt).unwrap();
     animal.set("type", "animal").unwrap();
     animal.set("legs", 4.0).unwrap();
 
@@ -38,7 +38,7 @@ fn main() {
     println!("get_prototype() returned an object: OK");
 
     // Change prototype dynamically
-    let new_proto = Object::new(&rt);
+    let new_proto = Object::new(&rt).unwrap();
     new_proto.set("sound", "meow").unwrap();
     let new_proto_val: Value = new_proto.into();
     dog.set_prototype(&new_proto_val).unwrap();
@@ -55,8 +55,8 @@ fn main() {
     println!("Old inherited 'type' is now undefined: OK");
 
     // Unique IDs
-    let obj_a = Object::new(&rt);
-    let obj_b = Object::new(&rt);
+    let obj_a = Object::new(&rt).unwrap();
+    let obj_b = Object::new(&rt).unwrap();
     println!(
         "Unique IDs: a={}, b={} (different={})",
         obj_a.unique_id(),

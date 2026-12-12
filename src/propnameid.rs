@@ -4,7 +4,7 @@ use libhermes_sys::*;
 
 use crate::error::Result;
 use crate::string::{LossyDecoder, StringData, ensure_ascii, read_utf8, read_utf16, visit_data};
-use crate::{JsString, Runtime, Symbol, expect_handle, handle_result};
+use crate::{JsString, Runtime, Symbol, handle_result};
 
 /// A JavaScript property name identifier.
 ///
@@ -69,12 +69,14 @@ impl<'rt> PropNameId<'rt> {
     /// with [`into_raw`](Self::into_raw) without affecting the other. This
     /// avoids rebuilding a name from its string when the same name has to be
     /// handed to several consumers that take it by value.
-    pub fn duplicate(&self) -> PropNameId<'rt> {
+    ///
+    /// Fails only if the engine cannot allocate the handle.
+    pub fn duplicate(&self) -> Result<PropNameId<'rt>> {
         let pv = unsafe { hermes__PropNameID__Clone(self.rt.raw, self.pv) };
-        PropNameId {
-            pv: expect_handle(self.rt, pv, "PropNameId::duplicate"),
+        Ok(PropNameId {
+            pv: handle_result(self.rt, pv, "PropNameId::duplicate")?,
             rt: self.rt,
-        }
+        })
     }
 
     /// Get the UTF-8 string representation.

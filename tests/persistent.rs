@@ -98,7 +98,7 @@ fn stores_a_callback_for_a_later_turn() {
     let later = {
         let slot = Rc::clone(&slot);
         Function::from_closure(&rt, "later", 1, move |rt, _this, args| {
-            *slot.borrow_mut() = Some(Persistent::new(args[0].duplicate()));
+            *slot.borrow_mut() = Some(Persistent::new(args[0].duplicate()?));
             Ok(Value::undefined(rt))
         })
         .unwrap()

@@ -4,7 +4,7 @@ use libhermes_sys::*;
 
 use crate::error::{Result, check_error};
 use crate::value::Value;
-use crate::{Object, Runtime, expect_handle};
+use crate::{Object, Runtime, handle_result};
 
 /// A weak reference to a JavaScript object.
 ///
@@ -21,7 +21,7 @@ impl<'rt> WeakObject<'rt> {
         crate::same_runtime(rt, obj.rt)?;
         let pv = unsafe { hermes__WeakObject__Create(rt.raw, obj.pv) };
         Ok(WeakObject {
-            pv: expect_handle(rt, pv, "WeakObject::new"),
+            pv: handle_result(rt, pv, "WeakObject::new")?,
             rt,
         })
     }

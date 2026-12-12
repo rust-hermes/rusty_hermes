@@ -127,9 +127,9 @@ impl<'rt> Function<'rt> {
     ///
     /// let rt = Runtime::new().unwrap();
     /// let point = Function::from_constructor(&rt, "Point", 2, |rt, this, args| {
-    ///     let this = this.duplicate().into_object()?;
-    ///     this.set("x", args[0].duplicate())?;
-    ///     this.set("y", args[1].duplicate())?;
+    ///     let this = this.duplicate()?.into_object()?;
+    ///     this.set("x", &args[0])?;
+    ///     this.set("y", &args[1])?;
     ///     Ok(Value::undefined(rt))
     /// }).unwrap();
     /// rt.global().set("Point", point).unwrap();
@@ -308,14 +308,11 @@ impl_handle!(
     "function",
     HermesValueKind_Object,
     hermes__Function__Release,
-    into_function
+    into_function,
+    strict_equals = hermes__Object__StrictEquals,
+    unique_id = hermes__Object__GetUniqueID,
+    debug = pointer
 );
-
-impl std::fmt::Debug for Function<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Function({:?})", self.pv)
-    }
-}
 
 // =============================================================================
 // Trampoline support (used by #[hermes_op] generated code)
