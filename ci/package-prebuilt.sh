@@ -5,7 +5,7 @@
 #
 # Usage: ci/package-prebuilt.sh DIST
 # STRIP overrides the strip command, e.g. STRIP="llvm-strip --strip-debug"
-# for WebAssembly archives.
+# for WebAssembly and MSVC archives.
 set -euo pipefail
 
 dist=$1
@@ -25,7 +25,8 @@ if (( ${#dirs[@]} == 0 )); then
 fi
 for dir in "${dirs[@]}"; do
   name=$(basename "$dir")
-  for archive in "$dir"*.a; do
+  # lib<name>.a, or <name>.lib from MSVC.
+  for archive in "$dir"*.a "$dir"*.lib; do
     $STRIP "$archive"
     # Rebuild the symbol index, which the linker needs.
     if [[ $(uname) == Darwin ]]; then ranlib "$archive"; fi
