@@ -37,7 +37,7 @@ jobs:
         run: cargo fmt --all --check
       - name: Install build dependencies (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build libicu-dev zip libreadline-dev
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zip libreadline-dev
       - name: Install build dependencies (macOS)
         if: runner.os == 'macOS'
         run: brew install cmake ninja
