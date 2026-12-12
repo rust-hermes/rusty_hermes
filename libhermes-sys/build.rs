@@ -19,17 +19,42 @@ const WASI_EMULATED: &[&str] = &["mman", "signal", "process-clocks", "getpid"];
 /// only accepted together with `-fwasm-exceptions`, so these are C++ flags.
 const WASI_EH_FLAGS: &[&str] = &["-fwasm-exceptions", "-mllvm", "-wasm-use-legacy-eh=false"];
 
+/// The C++ binding layer, split by area. `binding_internal.hpp` is shared by
+/// all of them; `binding.hpp` is the C API.
+const BINDING_SOURCES: &[&str] = &[
+    "src/common.cc",
+    "src/runtime.cc",
+    "src/values.cc",
+    "src/object.cc",
+    "src/array.cc",
+    "src/function.cc",
+    "src/hermes_api.cc",
+    "src/instrumentation.cc",
+    "src/event_loop.cc",
+];
+const BINDING_HEADERS: &[&str] = &["src/binding.hpp", "src/binding_internal.hpp"];
+
 fn main() {
     let hermes_src_dir = "hermes";
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let hermes_src = manifest_dir.join(hermes_src_dir);
 
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=src/binding.cc");
-    println!("cargo:rerun-if-changed=src/binding.hpp");
+    for file in BINDING_SOURCES.iter().chain(BINDING_HEADERS) {
+        println!("cargo:rerun-if-changed={file}");
+    }
     println!("cargo:rerun-if-env-changed=HERMES_DEBUG");
     println!("cargo:rerun-if-env-changed=WASI_SDK_PATH");
     emit_submodule_rerun(&hermes_src);
+
+    // The layout test in tests/ffi_mirror.rs compiles a probe for the same
+    // target with the `cc` crate, which needs to be told what that is.
+    for var in ["TARGET", "HOST"] {
+        println!(
+            "cargo:rustc-env=LIBHERMES_SYS_{var}={}",
+            env::var(var).unwrap()
+        );
+    }
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_vendor = env::var("CARGO_CFG_TARGET_VENDOR").unwrap_or_default();
@@ -97,7 +122,7 @@ fn main() {
     let mut binding = cc::Build::new();
     binding
         .cpp(true)
-        .file("src/binding.cc")
+        .files(BINDING_SOURCES)
         .include(hermes_src.join("API"))
         .include(hermes_src.join("API/jsi"))
         .include(hermes_src.join("public"))
