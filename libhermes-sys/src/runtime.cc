@@ -249,6 +249,36 @@ int hermes__GCTripwireContext__CreateSnapshotToFile(
 // Runtime lifecycle
 // ---------------------------------------------------------------------------
 
+// Why the last runtime creation on this thread failed, until taken with
+// hermes__Runtime__TakeCreateError. Thread-local because no runtime exists
+// to hold it.
+static thread_local std::string t_create_error;
+static thread_local bool t_has_create_error = false;
+
+// Record the exception being handled as the reason creation failed. Must be
+// called from inside a catch block: it rethrows the current exception.
+static void record_create_error() noexcept {
+  try {
+    try {
+      throw;
+    } catch (const std::exception& e) {
+      t_create_error = e.what();
+    } catch (...) {
+      t_create_error = "unknown C++ exception";
+    }
+    t_has_create_error = true;
+  } catch (...) {
+    // Out of memory copying the message: report no reason rather than fail.
+    t_create_error.clear();
+    t_has_create_error = false;
+  }
+}
+
+static void clear_create_error() noexcept {
+  t_create_error.clear();
+  t_has_create_error = false;
+}
+
 static HermesRt* finish_new_runtime(
     std::unique_ptr<facebook::hermes::HermesRuntime> runtime) {
   std::unique_ptr<HermesRt> hrt(new HermesRt());
@@ -263,9 +293,11 @@ static HermesRt* finish_new_runtime(
 }
 
 HermesRt* hermes__Runtime__New(void) {
+  clear_create_error();
   try {
     return finish_new_runtime(facebook::hermes::makeHermesRuntime());
   } catch (...) {
+    record_create_error();
     return nullptr;
   }
 }
@@ -274,6 +306,7 @@ HermesRt* hermes__Runtime__NewWithConfig(const HermesRuntimeConfig* cfg) {
   // Take ownership of the tripwire state first, so it is finalized on every
   // path out of this function.
   std::shared_ptr<TripwireHolder> tripwire;
+  clear_create_error();
   try {
     if (cfg->gc_tripwire_callback) {
       tripwire = std::make_shared<TripwireHolder>(
@@ -284,6 +317,7 @@ HermesRt* hermes__Runtime__NewWithConfig(const HermesRuntimeConfig* cfg) {
       cfg->gc_tripwire_finalizer(cfg->gc_tripwire_user_data);
     }
   } catch (...) {
+    record_create_error();
     if (cfg->gc_tripwire_finalizer) {
       cfg->gc_tripwire_finalizer(cfg->gc_tripwire_user_data);
     }
@@ -385,8 +419,19 @@ HermesRt* hermes__Runtime__NewWithConfig(const HermesRuntimeConfig* cfg) {
     return finish_new_runtime(
         facebook::hermes::makeHermesRuntime(builder.build()));
   } catch (...) {
+    record_create_error();
     return nullptr;
   }
+}
+
+char* hermes__Runtime__TakeCreateError(size_t* out_len) {
+  if (out_len) *out_len = 0;
+  if (!t_has_create_error) return nullptr;
+  char* msg =
+      hermes_binding::dup_bytes(t_create_error.data(), t_create_error.size());
+  if (msg && out_len) *out_len = t_create_error.size();
+  clear_create_error();
+  return msg; // Caller must hermes__Free() this.
 }
 
 void hermes__Runtime__Delete(HermesRt* hrt) {

@@ -295,6 +295,12 @@ void hermes__Free(void* ptr);
 
 HermesRt* hermes__Runtime__New(void);
 HermesRt* hermes__Runtime__NewWithConfig(const struct HermesRuntimeConfig* cfg);
+// Why the last hermes__Runtime__New or hermes__Runtime__NewWithConfig on this
+// thread returned NULL: the message of the C++ exception it caught. Returns
+// NULL if that call succeeded, if there was none, or if the reason was taken
+// already; otherwise a buffer to free with hermes__Free, whose length (without
+// the trailing NUL) is written to `out_len` (if non-NULL; 0 for NULL).
+char* hermes__Runtime__TakeCreateError(size_t* out_len);
 void hermes__Runtime__Delete(HermesRt* rt);
 
 // Liveness of a runtime, for handles that outlive a borrow of it. A liveness

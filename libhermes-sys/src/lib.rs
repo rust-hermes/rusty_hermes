@@ -369,6 +369,11 @@ unsafe extern "C" {
     pub fn hermes__Runtime__New() -> *mut HermesRt;
     /// Returns null if the runtime could not be created.
     pub fn hermes__Runtime__NewWithConfig(cfg: *const HermesRuntimeConfig) -> *mut HermesRt;
+    /// Why the last runtime creation on this thread returned null: the
+    /// message of the C++ exception it caught, in a buffer to free with
+    /// `hermes__Free`. Null if that creation succeeded or the reason was
+    /// already taken.
+    pub fn hermes__Runtime__TakeCreateError(out_len: *mut usize) -> *mut c_char;
     pub fn hermes__Runtime__Delete(rt: *mut HermesRt);
 
     /// A handle that reports whether `rt` still exists; it stays valid after

@@ -296,9 +296,15 @@ pub struct Runtime {
 impl Runtime {
     fn from_raw_owned(raw: *mut HermesRt) -> Result<Self> {
         if raw.is_null() {
-            return Err(Error::RuntimeError(
-                "failed to create Hermes runtime".into(),
-            ));
+            // Why the engine refused, from the C++ exception it threw.
+            let mut len = 0;
+            let reason = unsafe {
+                crate::error::take_c_string(hermes__Runtime__TakeCreateError(&mut len), len)
+            };
+            return Err(Error::RuntimeError(match reason {
+                Some(reason) => format!("failed to create Hermes runtime: {reason}"),
+                None => "failed to create Hermes runtime".into(),
+            }));
         }
         let rt = Runtime {
             raw,
