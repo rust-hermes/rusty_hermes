@@ -9,6 +9,16 @@ repository = "https://github.com/rust-hermes/rusty_hermes"
 license = "MIT"
 categories = ["api-bindings"]
 keywords = ["javascript", "hermes", "v8", "jsc", "spidermonkey"]
+# Repository tooling: CI, release automation and the package.json files that
+# mirror versions for changesets (see RELEASING.md).
+exclude = [
+  "/.changeset",
+  "/.github",
+  "/ci",
+  "/package.json",
+  "/pnpm-lock.yaml",
+  "/pnpm-workspace.yaml",
+]
 
 [workspace]
 members = ["libhermes-sys", "rusty_hermes_macros", "ci/downstream"]

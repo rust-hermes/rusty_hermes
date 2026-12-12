@@ -1,0 +1,17 @@
+{
+  "name": "rusty_hermes",
+  "version": "0.4.0",
+  "private": true,
+  "scripts": {
+    "changeset": "changeset",
+    "version-packages": "changeset version && node ci/sync-versions.mjs && cargo update --workspace --offline"
+  },
+  "dependencies": {
+    "libhermes-sys": "workspace:*",
+    "rusty_hermes_macros": "workspace:*"
+  },
+  "devDependencies": {
+    "@changesets/cli": "^3"
+  },
+  "packageManager": "pnpm@10.28.0"
+}
