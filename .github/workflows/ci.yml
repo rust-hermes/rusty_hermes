@@ -52,6 +52,11 @@ jobs:
         run: cargo build --workspace --all-targets --verbose
       - name: Run tests
         run: cargo test --workspace --verbose
+      # MSVC optimizes exception handling differently from debug builds: a
+      # release-only bug once let C++ exceptions escape the binding.
+      - name: Run tests (release)
+        if: runner.os == 'Windows'
+        run: cargo test --workspace --release
       # In this job to reuse its build of the engine.
       - name: Lint
         if: runner.os == 'Linux'
