@@ -59,7 +59,14 @@ unsafe extern "C" fn host_get_trampoline(
         rt: &rt_ref,
     });
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| host.get(&rt_ref, &name))) {
-        Ok(Ok(v)) => v.into_raw(),
+        Ok(Ok(v)) => match same_runtime(&rt_ref, v.rt) {
+            Ok(()) => v.into_raw(),
+            // Release a value of another runtime there and report the error.
+            Err(e) => {
+                drop(v);
+                unsafe { crate::__private::throw_error(rt, &e) }
+            }
+        },
         Ok(Err(e)) => unsafe { crate::__private::throw_error(rt, &e) },
         Err(p) => unsafe { crate::__private::throw_panic(rt, p) },
     }
@@ -115,6 +122,12 @@ unsafe extern "C" fn host_names_trampoline(
             return std::ptr::null_mut();
         }
     };
+    if let Some(err) = names.iter().find_map(|n| same_runtime(&rt_ref, n.rt).err()) {
+        // Release every name on its own runtime before reporting.
+        drop(names);
+        unsafe { crate::__private::throw_error(rt, &err) };
+        return std::ptr::null_mut();
+    }
     if names.is_empty() {
         return std::ptr::null_mut();
     }

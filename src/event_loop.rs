@@ -14,6 +14,13 @@ use crate::error::{Result, check_error};
 /// must be thread-safe and must not touch the runtime. In particular,
 /// [`schedule_task`](Self::schedule_task) should only queue the task; run it
 /// later from the runtime's thread with [`Task::run`].
+///
+/// A panic in any of these methods, or in the control's `Drop`, is caught
+/// and ignored, since there is no caller to report it to:
+/// [`register_task_queue_source`](Self::register_task_queue_source) then
+/// returns `0`, and a task passed to a panicking
+/// [`schedule_task`](Self::schedule_task) is discarded unless the method
+/// stored it before panicking.
 pub trait EventLoopControl: Send + Sync + 'static {
     /// Queue `task` to run later on the runtime's thread.
     fn schedule_task(&self, task: Task);
@@ -66,23 +73,41 @@ impl std::fmt::Debug for Task {
 
 type BoxedControl = Box<dyn EventLoopControl>;
 
+// The engine may call these from any thread, and a panic must not unwind
+// into it: that would abort the process. There is no runtime to report a
+// panic to, so it is dropped; a task being scheduled is discarded with it.
+
+/// Run `f`, swallowing a panic, including one raised while dropping the
+/// panic's payload.
+fn no_unwind<R>(f: impl FnOnce() -> R) -> Option<R> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(r) => Some(r),
+        Err(payload) => {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(payload)));
+            None
+        }
+    }
+}
+
 unsafe extern "C" fn schedule_trampoline(task: *mut HermesTask, user_data: *mut std::ffi::c_void) {
     let control = unsafe { &*(user_data as *const BoxedControl) };
-    control.schedule_task(Task { raw: task });
+    let task = Task { raw: task };
+    no_unwind(|| control.schedule_task(task));
 }
 
 unsafe extern "C" fn register_trampoline(user_data: *mut std::ffi::c_void) -> u64 {
     let control = unsafe { &*(user_data as *const BoxedControl) };
-    control.register_task_queue_source()
+    no_unwind(|| control.register_task_queue_source()).unwrap_or(0)
 }
 
 unsafe extern "C" fn unregister_trampoline(source_id: u64, user_data: *mut std::ffi::c_void) {
     let control = unsafe { &*(user_data as *const BoxedControl) };
-    control.unregister_task_queue_source(source_id)
+    no_unwind(|| control.unregister_task_queue_source(source_id));
 }
 
 unsafe extern "C" fn finalize_trampoline(user_data: *mut std::ffi::c_void) {
-    drop(unsafe { Box::from_raw(user_data as *mut BoxedControl) });
+    let control = unsafe { Box::from_raw(user_data as *mut BoxedControl) };
+    no_unwind(|| drop(control));
 }
 
 impl Runtime {
