@@ -258,6 +258,16 @@ void set_native_error(HermesRt* hrt, const char* msg);
 // matters: jsi::JSError derives from std::exception.
 void record_current_exception(HermesRt* hrt);
 
+// Record the exception being handled as the reason a runtime could not be
+// created, for hermes__Runtime__TakeCreateError. Must be called from inside a
+// catch block, like record_current_exception.
+void record_create_exception();
+// Forget the reason recorded on this thread.
+void clear_create_error() noexcept;
+// The reason recorded on this thread, in a buffer the caller frees with
+// hermes__Free, or NULL if there is none; then forget it.
+char* take_create_error(size_t* out_len) noexcept;
+
 // Convert the runtime's pending error into a thrown jsi::JSError. Used after
 // an embedder callback returns with an error set.
 [[noreturn]] void throw_pending(HermesRt* hrt, jsi::Runtime& runtime);

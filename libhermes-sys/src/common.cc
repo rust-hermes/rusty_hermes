@@ -7,6 +7,11 @@
 #include <cstring>
 #include <exception>
 #include <stdexcept>
+#include <string>
+#include <typeinfo>
+#if !defined(_MSC_VER)
+#include <cxxabi.h>
+#endif
 
 namespace hermes_binding {
 
@@ -78,6 +83,61 @@ void set_js_error(HermesRt* hrt, const jsi::JSError& e) {
 }
 
 } // namespace
+
+namespace {
+
+// Why the last runtime creation on this thread failed, until taken with
+// hermes__Runtime__TakeCreateError. Thread-local because no runtime exists
+// to hold it.
+thread_local std::string t_create_error;
+thread_local bool t_has_create_error = false;
+
+// Never throws: if the message cannot be copied, no reason is reported.
+void store_create_error(const char* reason, const char* type) noexcept {
+  try {
+    t_create_error = reason;
+    if (type) {
+      t_create_error += " of type ";
+      t_create_error += type;
+    }
+    t_has_create_error = true;
+  } catch (...) {
+    clear_create_error();
+  }
+}
+
+} // namespace
+
+void record_create_exception() {
+  try {
+    throw;
+  } catch (const std::exception& e) {
+    store_create_error(e.what(), nullptr);
+  } catch (...) {
+    const char* type = nullptr;
+#if !defined(_MSC_VER)
+    // The type name where the C++ ABI tells it (everywhere but MSVC).
+    if (const std::type_info* t = abi::__cxa_current_exception_type()) {
+      type = t->name();
+    }
+#endif
+    store_create_error("unknown C++ exception", type);
+  }
+}
+
+void clear_create_error() noexcept {
+  t_create_error.clear();
+  t_has_create_error = false;
+}
+
+char* take_create_error(size_t* out_len) noexcept {
+  if (out_len) *out_len = 0;
+  if (!t_has_create_error) return nullptr;
+  char* msg = dup_bytes(t_create_error.data(), t_create_error.size());
+  if (msg && out_len) *out_len = t_create_error.size();
+  clear_create_error();
+  return msg; // Caller must hermes__Free() this.
+}
 
 void record_current_exception(HermesRt* hrt) {
   try {

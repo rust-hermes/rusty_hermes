@@ -8,10 +8,6 @@
 #include <cerrno>
 #include <cstring>
 #include <stdexcept>
-#include <string>
-#if !defined(_MSC_VER)
-#include <cxxabi.h>
-#endif
 
 #ifdef __wasi__
 #include <time.h>
@@ -253,49 +249,6 @@ int hermes__GCTripwireContext__CreateSnapshotToFile(
 // Runtime lifecycle
 // ---------------------------------------------------------------------------
 
-// Why the last runtime creation on this thread failed, until taken with
-// hermes__Runtime__TakeCreateError. Thread-local because no runtime exists
-// to hold it.
-static thread_local std::string t_create_error;
-static thread_local bool t_has_create_error = false;
-
-// Record why creation failed. Never throws: if the message cannot be
-// copied, no reason is reported.
-static void record_create_error(const char* reason) noexcept {
-  try {
-    t_create_error = reason;
-    t_has_create_error = true;
-  } catch (...) {
-    t_create_error.clear();
-    t_has_create_error = false;
-  }
-}
-
-// Record why creation failed when the exception is not a std::exception,
-// from inside its catch block: its type name, where the C++ ABI tells it
-// (not on MSVC). Never throws.
-static void record_unknown_create_error() noexcept {
-  try {
-    std::string reason = "unknown C++ exception";
-#if !defined(_MSC_VER)
-    if (const std::type_info* type = abi::__cxa_current_exception_type()) {
-      reason += " of type ";
-      reason += type->name();
-    }
-#endif
-    t_create_error = std::move(reason);
-    t_has_create_error = true;
-  } catch (...) {
-    t_create_error.clear();
-    t_has_create_error = false;
-  }
-}
-
-static void clear_create_error() noexcept {
-  t_create_error.clear();
-  t_has_create_error = false;
-}
-
 static HermesRt* finish_new_runtime(
     std::unique_ptr<facebook::hermes::HermesRuntime> runtime) {
   std::unique_ptr<HermesRt> hrt(new HermesRt());
@@ -310,14 +263,12 @@ static HermesRt* finish_new_runtime(
 }
 
 HermesRt* hermes__Runtime__New(void) {
-  clear_create_error();
+  hermes_binding::clear_create_error();
   try {
     return finish_new_runtime(facebook::hermes::makeHermesRuntime());
-  } catch (const std::exception& e) {
-    record_create_error(e.what());
-    return nullptr;
   } catch (...) {
-    record_unknown_create_error();
+    // Classified in common.cc, like every other error of the binding.
+    hermes_binding::record_create_exception();
     return nullptr;
   }
 }
@@ -326,7 +277,7 @@ HermesRt* hermes__Runtime__NewWithConfig(const HermesRuntimeConfig* cfg) {
   // Take ownership of the tripwire state first, so it is finalized on every
   // path out of this function.
   std::shared_ptr<TripwireHolder> tripwire;
-  clear_create_error();
+  hermes_binding::clear_create_error();
   try {
     if (cfg->gc_tripwire_callback) {
       tripwire = std::make_shared<TripwireHolder>(
@@ -336,14 +287,9 @@ HermesRt* hermes__Runtime__NewWithConfig(const HermesRuntimeConfig* cfg) {
     } else if (cfg->gc_tripwire_finalizer) {
       cfg->gc_tripwire_finalizer(cfg->gc_tripwire_user_data);
     }
-  } catch (const std::exception& e) {
-    record_create_error(e.what());
-    if (cfg->gc_tripwire_finalizer) {
-      cfg->gc_tripwire_finalizer(cfg->gc_tripwire_user_data);
-    }
-    return nullptr;
   } catch (...) {
-    record_unknown_create_error();
+    // Classified in common.cc, like every other error of the binding.
+    hermes_binding::record_create_exception();
     if (cfg->gc_tripwire_finalizer) {
       cfg->gc_tripwire_finalizer(cfg->gc_tripwire_user_data);
     }
@@ -444,23 +390,15 @@ HermesRt* hermes__Runtime__NewWithConfig(const HermesRuntimeConfig* cfg) {
 
     return finish_new_runtime(
         facebook::hermes::makeHermesRuntime(builder.build()));
-  } catch (const std::exception& e) {
-    record_create_error(e.what());
-    return nullptr;
   } catch (...) {
-    record_unknown_create_error();
+    // Classified in common.cc, like every other error of the binding.
+    hermes_binding::record_create_exception();
     return nullptr;
   }
 }
 
 char* hermes__Runtime__TakeCreateError(size_t* out_len) {
-  if (out_len) *out_len = 0;
-  if (!t_has_create_error) return nullptr;
-  char* msg =
-      hermes_binding::dup_bytes(t_create_error.data(), t_create_error.size());
-  if (msg && out_len) *out_len = t_create_error.size();
-  clear_create_error();
-  return msg; // Caller must hermes__Free() this.
+  return hermes_binding::take_create_error(out_len);
 }
 
 void hermes__Runtime__Delete(HermesRt* hrt) {
