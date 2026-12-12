@@ -61,12 +61,7 @@ jobs:
         run: brew install cmake ninja
       - name: Install build dependencies (Windows)
         if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          choco install ninja --no-progress
-          # llvm-strip removes the debug information that MSVC (/Z7) embeds
-          # in the object files.
-          echo "STRIP=llvm-strip --strip-debug" >> "$GITHUB_ENV"
+        run: choco install ninja --no-progress
       # Puts the MSVC tools that CMake looks up by name (rc, mt, ml64) on PATH.
       - uses: ilammy/msvc-dev-cmd@v1
         if: runner.os == 'Windows'
@@ -87,6 +82,14 @@ jobs:
         run: >
           cargo build -p libhermes-sys --release --verbose
           --target ${{ matrix.target }}
+      # The test suite against the engine as built, before packaging, so a
+      # failure of the packed engine below points at the packaging.
+      - name: Test the engine before packaging (Windows)
+        if: runner.os == 'Windows'
+        env:
+          RUSTY_HERMES_FROM_SOURCE: "1"
+          RUSTY_HERMES_PACKAGE_DIR: ${{ github.workspace }}/dist
+        run: cargo test -p rusty_hermes --release --lib --target ${{ matrix.target }}
       # Cargo runs in the default shell, PowerShell on Windows: in Git Bash,
       # Git's /usr/bin/link shadows the MSVC linker. Packaging needs bash.
       - name: Package

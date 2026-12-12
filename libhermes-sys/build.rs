@@ -299,6 +299,7 @@ fn build_from_source(
     for file in BINDING_SOURCES.iter().chain(BINDING_HEADERS) {
         println!("cargo:rerun-if-changed={file}");
     }
+    let packaging = env::var_os(ENV_PACKAGE_DIR).is_some();
     emit_submodule_rerun(hermes_src);
 
     // Build Hermes via cmake, targeting hermesvm_a (static VM with compiler).
@@ -346,10 +347,13 @@ fn build_from_source(
         config.define("CMAKE_MSVC_RUNTIME_LIBRARY", runtime);
         // Keep debug information in the object files (/Z7) instead of a PDB
         // next to them (/Zi): the archive then stands on its own, and
-        // compiler caches such as sccache can cache the compiles.
+        // compiler caches such as sccache can cache the compiles. An engine
+        // built for packaging gets none, since stripping it from MSVC
+        // objects afterwards is not reliable.
+        let debug_info = if packaging { "" } else { "Embedded" };
         config
             .define("CMAKE_POLICY_DEFAULT_CMP0141", "NEW")
-            .define("CMAKE_MSVC_DEBUG_INFORMATION_FORMAT", "Embedded");
+            .define("CMAKE_MSVC_DEBUG_INFORMATION_FORMAT", debug_info);
     }
 
     if windows {
