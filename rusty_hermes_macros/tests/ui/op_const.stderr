@@ -1,0 +1,5 @@
+error: #[hermes_op] functions cannot be const
+ --> tests/ui/op_const.rs:4:1
+  |
+4 | const fn konst(p: f64) -> f64 {
+  | ^^^^^

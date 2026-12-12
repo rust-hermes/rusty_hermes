@@ -36,7 +36,7 @@ fn expand_struct(fields: &Fields) -> TokenStream {
                 .iter()
                 .map(|f| {
                     let ident = f.ident.as_ref().unwrap();
-                    let key = ident.to_string();
+                    let key = crate::js_name(ident);
                     quote! {
                         #ident: ::rusty_hermes::FromJs::from_js(rt, &obj.get(#key)?)?,
                     }
@@ -84,7 +84,7 @@ fn expand_enum(data: &syn::DataEnum) -> TokenStream {
         .filter(|v| matches!(v.fields, Fields::Unit))
         .map(|v| {
             let vname = &v.ident;
-            let vname_str = vname.to_string();
+            let vname_str = crate::js_name(vname);
             quote! {
                 #vname_str => Ok(Self::#vname),
             }
@@ -98,7 +98,7 @@ fn expand_enum(data: &syn::DataEnum) -> TokenStream {
         .filter(|v| !matches!(v.fields, Fields::Unit))
         .map(|v| {
             let vname = &v.ident;
-            let vname_str = vname.to_string();
+            let vname_str = crate::js_name(vname);
             match &v.fields {
                 Fields::Named(named) => {
                     let field_inits: Vec<_> = named
@@ -106,7 +106,7 @@ fn expand_enum(data: &syn::DataEnum) -> TokenStream {
                         .iter()
                         .map(|f| {
                             let ident = f.ident.as_ref().unwrap();
-                            let key = ident.to_string();
+                            let key = crate::js_name(ident);
                             quote! {
                                 #ident: ::rusty_hermes::FromJs::from_js(rt, &inner_obj.get(#key)?)?,
                             }
@@ -170,15 +170,16 @@ fn expand_enum(data: &syn::DataEnum) -> TokenStream {
         quote! {
             ::rusty_hermes::ValueKind::Object => {
                 let obj = value.duplicate().into_object()?;
-                let names = obj.property_names()?;
+                let names = obj.keys()?;
                 let count = names.len()?;
                 if count != 1 {
                     return Err(::rusty_hermes::Error::RuntimeError(
                         format!("expected object with exactly 1 key for enum, got {}", count)
                     ));
                 }
-                let variant_name = names.get(0)?.into_string()?.to_rust_string()?;
-                let payload = obj.get(&variant_name)?;
+                let name = names.get(0)?;
+                let payload = obj.get_with_value(&name)?;
+                let variant_name = name.into_string()?.to_rust_string()?;
                 match variant_name.as_str() {
                     #(#object_arms)*
                     other => Err(::rusty_hermes::Error::RuntimeError(

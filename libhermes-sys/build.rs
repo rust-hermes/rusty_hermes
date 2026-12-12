@@ -226,27 +226,54 @@ fn main() {
             // PlatformIntlApple is Objective-C++ on top of Foundation.
             println!("cargo:rustc-link-lib=framework=Foundation");
         }
-    } else if windows {
-        // MSVC links its C++ runtime by itself; MinGW comes with libstdc++,
-        // or with libc++ in the LLVM flavour (`*-windows-gnullvm`).
-        if !msvc {
-            let abi = env::var("CARGO_CFG_TARGET_ABI").unwrap_or_default();
-            let runtime = if abi == "llvm" { "c++" } else { "stdc++" };
-            println!("cargo:rustc-link-lib={runtime}");
-        }
+    } else if let Some(stdlib) = cxx_stdlib(&target_os, &target_env) {
+        // Unicode support comes from Hermes's own tables (PlatformUnicodeHermes),
+        // so no ICU is linked. The C++ runtime is linked again after the
+        // Hermes archives, which need it too.
+        println!("cargo:rustc-link-lib={stdlib}");
+    }
+    if windows {
         // The sampling profiler's timer resolution (`timeBeginPeriod`),
         // process statistics and the LLVM support library's use of the
         // shell, COM and crypto APIs.
         for name in ["winmm", "psapi", "shell32", "ole32", "advapi32", "uuid"] {
             println!("cargo:rustc-link-lib={name}");
         }
-    } else {
-        println!("cargo:rustc-link-lib=stdc++");
-        // Hermes's Unicode support (PlatformUnicodeICU) uses ICU on Linux.
-        println!("cargo:rustc-link-lib=icuuc");
-        println!("cargo:rustc-link-lib=icui18n");
-        println!("cargo:rustc-link-lib=icudata");
     }
+}
+
+/// The C++ standard library to link on targets other than Apple and WASI,
+/// chosen as the `cc` crate does for the binding: `CXXSTDLIB` (or its
+/// target-specific forms) overrides it, and an empty value links none; by
+/// default it is libc++ where that is the system C++ runtime and libstdc++
+/// elsewhere. Set `CXXSTDLIB=c++` for toolchains that use libc++ on other
+/// targets, such as clang with libc++ on musl.
+fn cxx_stdlib(target_os: &str, target_env: &str) -> Option<String> {
+    let target = env::var("TARGET").unwrap_or_default();
+    let kind = if env::var("HOST").ok().as_deref() == Some(target.as_str()) {
+        "HOST"
+    } else {
+        "TARGET"
+    };
+    let names = [
+        format!("CXXSTDLIB_{target}"),
+        format!("CXXSTDLIB_{}", target.replace(['-', '.'], "_")),
+        format!("{kind}_CXXSTDLIB"),
+        "CXXSTDLIB".to_string(),
+    ];
+    for name in &names {
+        println!("cargo:rerun-if-env-changed={name}");
+    }
+    if let Some(value) = names.iter().find_map(|name| env::var(name).ok()) {
+        return (!value.is_empty()).then_some(value);
+    }
+    let stdlib = match (target_os, target_env) {
+        (_, "msvc") => return None,
+        ("freebsd" | "openbsd" | "aix", _) | ("linux", "ohos") => "c++",
+        ("android", _) => "c++_shared",
+        _ => "stdc++",
+    };
+    Some(stdlib.to_string())
 }
 
 /// The wasi-sdk installation used for `wasm32-wasip*` targets.

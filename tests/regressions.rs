@@ -180,7 +180,8 @@ fn values_from_another_runtime_are_rejected() {
             .unwrap()
             .strict_equals(&b.eval("({})").unwrap())
     );
-    assert!(!Value::from_number(&a, 1.0).strict_equals(&Value::from_number(&b, 1.0)) || true);
+    assert!(!Value::from_number(&a, 1.0).strict_equals(&Value::from_number(&b, 1.0)));
+    assert!(!Value::undefined(&a).strict_equals(&Value::undefined(&b)));
 }
 
 // -- errors carry the thrown value ----------------------------------------------------
@@ -345,7 +346,7 @@ impl HostObject for Counter {
     }
 
     fn property_names<'a>(&self, rt: &'a Runtime) -> rusty_hermes::Result<Vec<PropNameId<'a>>> {
-        Ok(vec![PropNameId::from_utf8(rt, "hits")])
+        Ok(vec![PropNameId::from_utf8(rt, "hits")?])
     }
 }
 

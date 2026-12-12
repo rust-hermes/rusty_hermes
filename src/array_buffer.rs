@@ -179,15 +179,19 @@ impl<'rt> ArrayBuffer<'rt> {
 
     /// Size of the buffer in bytes (0 if detached).
     pub fn size(&self) -> usize {
-        unsafe { hermes__ArrayBuffer__Size(self.rt.raw, self.pv) }
+        crate::error::clear_pending(self.rt.raw, unsafe {
+            hermes__ArrayBuffer__Size(self.rt.raw, self.pv)
+        })
     }
 
     /// Check whether the buffer has been detached (e.g. transferred).
     pub fn is_detached(&self) -> Result<bool> {
         let mut detached = false;
-        if !unsafe { hermes__ArrayBuffer__IsDetached(self.rt.raw, self.pv, &mut detached) } {
-            check_error(self.rt.raw)?;
-        }
+        crate::error::check_ok(
+            self.rt.raw,
+            unsafe { hermes__ArrayBuffer__IsDetached(self.rt.raw, self.pv, &mut detached) },
+            "is_detached",
+        )?;
         Ok(detached)
     }
 
@@ -230,7 +234,9 @@ impl<'rt> ArrayBuffer<'rt> {
     /// The bytes, for use within one method of this crate that does not run
     /// JavaScript before it lets go of them.
     pub(crate) fn bytes(&self) -> &[Cell<u8>] {
-        let ptr = unsafe { hermes__ArrayBuffer__Data(self.rt.raw, self.pv) };
+        let ptr = crate::error::clear_pending(self.rt.raw, unsafe {
+            hermes__ArrayBuffer__Data(self.rt.raw, self.pv)
+        });
         cell_slice(ptr, self.size())
     }
 
