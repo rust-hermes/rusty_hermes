@@ -1,0 +1,5 @@
+error: #[hermes_op] functions can have at most one lifetime parameter, the lifetime of the runtime
+ --> tests/ui/op_two_lifetimes.rs:4:13
+  |
+4 | fn pick<'a, 'b>(a: f64) -> f64 {
+  |             ^^

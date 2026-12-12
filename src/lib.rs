@@ -46,6 +46,7 @@
 mod array;
 mod array_buffer;
 mod bigint;
+mod callback;
 mod code_coverage;
 mod convert;
 mod deferred;
@@ -74,7 +75,7 @@ pub use code_coverage::ExecutedFunction;
 pub use convert::{FromJs, IntoJs};
 pub use error::{Error, JsErrorKind, Result};
 pub use event_loop::{EventLoopControl, Task};
-pub use function::{Function, HostFn};
+pub use function::{Function, HostFn, This};
 pub use instrumentation::{HeapSnapshotOptions, HeapStatsUpdate};
 pub use object::{HostObject, Object};
 pub use persistent::Persistent;
@@ -116,13 +117,28 @@ pub mod __private {
 
     pub use libhermes_sys::{HermesRt, HermesValue};
 
-    pub use crate::function::{FromJsArg, IntoJsRet};
-    use crate::{Error, Function, Result, Runtime};
+    pub use crate::function::{FromJsArg, IntoJsRet, OpArgs};
+    use crate::{Error, Function, Result, Runtime, Value};
     use libhermes_sys::HermesHostFunctionCallback;
 
-    /// Return an undefined `HermesValue` (used as default for missing args).
-    pub fn undefined_value() -> HermesValue {
-        crate::value::UNDEFINED
+    /// Run an op's `invoke` function as a host function callback: the shared
+    /// wrapper borrows `this` and the arguments, catches panics, throws
+    /// errors into JavaScript and checks the returned value's runtime.
+    ///
+    /// # Safety
+    /// The arguments must be those the binding passed to the op's
+    /// [`HermesHostFunctionCallback`].
+    pub unsafe fn call_op<F>(
+        rt: *mut HermesRt,
+        this: *const HermesValue,
+        args: *const HermesValue,
+        argc: usize,
+        invoke: F,
+    ) -> HermesValue
+    where
+        F: for<'a> FnOnce(&'a Runtime, &Value<'a>, &[Value<'a>]) -> Result<Value<'a>>,
+    {
+        unsafe { crate::callback::call_host_function(rt, this, args, argc, invoke) }
     }
 
     /// Borrow the argument array passed to a host function callback.
@@ -145,7 +161,7 @@ pub mod __private {
     /// `rt` must be the runtime the callback was invoked on.
     pub unsafe fn throw_error(rt: *mut HermesRt, err: &Error) -> HermesValue {
         crate::throw_error_raw(rt, err);
-        undefined_value()
+        crate::value::UNDEFINED
     }
 
     /// Convert a caught panic payload into a pending JS error.

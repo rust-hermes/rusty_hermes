@@ -1,7 +1,8 @@
 use proc_macro2::{Ident, Span, TokenStream};
-use quote::quote;
+use quote::{quote, quote_spanned};
 use syn::{
-    Attribute, FnArg, ItemFn, LitStr, Pat, Signature, Token, parse::Parse, parse::ParseStream,
+    Attribute, FnArg, GenericParam, ItemFn, Lifetime, LitStr, Pat, ReturnType, Signature, Token,
+    parse::Parse, parse::ParseStream, spanned::Spanned,
 };
 
 pub struct OpArgs {
@@ -91,11 +92,35 @@ fn check_signature(sig: &Signature) -> syn::Result<()> {
             "#[hermes_op] functions cannot have an explicit ABI",
         ));
     }
-    if !sig.generics.params.is_empty() {
-        return Err(syn::Error::new_spanned(
-            &sig.generics,
-            "#[hermes_op] functions cannot be generic",
-        ));
+    // One lifetime parameter is allowed: it names the runtime's lifetime, so
+    // handle parameters and return values can be tied to it.
+    let mut lifetimes = 0;
+    for param in &sig.generics.params {
+        match param {
+            GenericParam::Lifetime(lt) => {
+                lifetimes += 1;
+                if lifetimes > 1 {
+                    return Err(syn::Error::new_spanned(
+                        lt,
+                        "#[hermes_op] functions can have at most one lifetime \
+                         parameter, the lifetime of the runtime",
+                    ));
+                }
+                if lt.colon_token.is_some() {
+                    return Err(syn::Error::new_spanned(
+                        &lt.bounds,
+                        "#[hermes_op] lifetime parameters cannot have bounds",
+                    ));
+                }
+            }
+            GenericParam::Type(_) | GenericParam::Const(_) => {
+                return Err(syn::Error::new_spanned(
+                    param,
+                    "#[hermes_op] functions cannot be generic over types or \
+                     constants (one lifetime parameter is allowed)",
+                ));
+            }
+        }
     }
     if let Some(wc) = &sig.generics.where_clause {
         return Err(syn::Error::new_spanned(
@@ -172,13 +197,19 @@ pub fn expand(args: &OpArgs, func: &ItemFn) -> syn::Result<TokenStream> {
         }
     }
 
-    let param_count = param_names.len() as u32;
+    // The lifetime of the runtime inside `__invoke`: the user's lifetime
+    // parameter when there is one, so their parameter types stay valid.
+    let ms = Span::mixed_site();
+    let generics = &sig.generics;
+    let rt_lt = match sig.generics.lifetimes().next() {
+        Some(def) => def.lifetime.clone(),
+        None => Lifetime::new("'__rt", ms),
+    };
 
     // Every local the expansion introduces uses a mixed-site span, so it can
     // neither shadow nor be shadowed by the user's parameters. Internal names
     // also get a `__` prefix, since a mixed-site span does not stop an
     // identifier pattern from resolving to a const or unit struct in scope.
-    let ms = Span::mixed_site();
     let local = |name: &str| Ident::new(&format!("__{name}"), ms);
     let raw_rt = local("rt");
     let rt = Ident::new("rt", ms);
@@ -187,39 +218,24 @@ pub fn expand(args: &OpArgs, func: &ItemFn) -> syn::Result<TokenStream> {
     let args_ptr = local("args");
     let argc = local("argc");
     let user_data = local("user_data");
-    let args_slice = local("args_slice");
-    let undef = local("undef");
-    let result = local("result");
+    let cursor = local("cursor");
     let f = local("f");
-    let v = local("v");
-    let e = local("e");
-    let payload = local("payload");
     let body = local("body");
+
+    // Spanned at the return type, so a type that cannot be returned is
+    // reported there.
+    let ret_span = match output {
+        ReturnType::Default => Span::call_site(),
+        ReturnType::Type(_, ty) => ty.span(),
+    };
+    let into_ret = quote_spanned! {ret_span=>
+        <_ as ::rusty_hermes::__private::IntoJsRet<#rt_lt>>::into_ret
+    };
 
     // `call` keeps the user's parameter names, for rustdoc.
     let call_params = &param_names;
     let arg_locals: Vec<Ident> = (0..param_names.len())
-        .map(|i| Ident::new(&format!("arg{i}"), ms))
-        .collect();
-
-    // Generate per-arg extraction code.
-    let arg_extractions: Vec<TokenStream> = arg_locals
-        .iter()
-        .zip(param_types.iter())
-        .enumerate()
-        .map(|(i, (name, ty))| {
-            quote! {
-                let #name = match <#ty as ::rusty_hermes::__private::FromJsArg>::from_arg(
-                    #raw_rt,
-                    #args_slice.get(#i).unwrap_or(&#undef),
-                ) {
-                    ::std::result::Result::Ok(#v) => #v,
-                    ::std::result::Result::Err(#e) => {
-                        return ::rusty_hermes::__private::throw_error(#raw_rt, &#e);
-                    }
-                };
-            }
-        })
+        .map(|i| local(&format!("arg{i}")))
         .collect();
 
     Ok(quote! {
@@ -237,7 +253,7 @@ pub fn expand(args: &OpArgs, func: &ItemFn) -> syn::Result<TokenStream> {
             #(#deprecated_attrs)*
             #(#call_attrs)*
             #[allow(clippy::too_many_arguments)]
-            pub fn call(#(#call_params: #param_types),*) #output {
+            pub fn call #generics (#(#call_params: #param_types),*) #output {
                 // The body lives in a nested function named like the op, so a
                 // recursive op can call itself by name. It is declared in an
                 // inner block so that it does not shadow a parameter that has
@@ -245,10 +261,34 @@ pub fn expand(args: &OpArgs, func: &ItemFn) -> syn::Result<TokenStream> {
                 let #body = {
                     #(#body_attrs)*
                     #[allow(clippy::too_many_arguments)]
-                    fn #fn_name(#inputs) #output #block
+                    fn #fn_name #generics (#inputs) #output #block
                     #fn_name
                 };
                 #body(#(#call_params),*)
+            }
+
+            /// Convert the receiver and arguments, run the op and convert
+            /// its result.
+            #[allow(deprecated, unused_mut)]
+            fn __invoke<#rt_lt>(
+                #raw_rt: &#rt_lt ::rusty_hermes::Runtime,
+                #this: &::rusty_hermes::Value<#rt_lt>,
+                #args_ptr: &[::rusty_hermes::Value<#rt_lt>],
+            ) -> ::rusty_hermes::Result<::rusty_hermes::Value<#rt_lt>> {
+                let mut #cursor = ::rusty_hermes::__private::OpArgs::new(#raw_rt, #this, #args_ptr);
+                #(
+                    let #arg_locals = <#param_types as ::rusty_hermes::__private::FromJsArg<#rt_lt>>::from_arg(
+                        &mut #cursor,
+                    )?;
+                )*
+                #into_ret(Self::call(#(#arg_locals),*), #raw_rt)
+            }
+
+            /// The number of JavaScript arguments the op takes: `&Runtime`
+            /// and `This<T>` parameters take none.
+            #[allow(deprecated)]
+            fn __arity<#rt_lt>() -> u32 {
+                0 #(+ <#param_types as ::rusty_hermes::__private::FromJsArg<#rt_lt>>::ARGS)*
             }
 
             #[allow(deprecated)]
@@ -259,27 +299,8 @@ pub fn expand(args: &OpArgs, func: &ItemFn) -> syn::Result<TokenStream> {
                 #argc: usize,
                 #user_data: *mut ::std::ffi::c_void,
             ) -> ::rusty_hermes::__private::HermesValue {
-                let #args_slice = unsafe {
-                    ::rusty_hermes::__private::borrow_args(#args_ptr, #argc)
-                };
-                let #undef = ::rusty_hermes::__private::undefined_value();
-                let #result = ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
-                    #(#arg_extractions)*
-                    match unsafe { ::rusty_hermes::__private::IntoJsRet::into_ret(
-                        Self::call(#(#arg_locals),*),
-                        #raw_rt,
-                    ) } {
-                        ::std::result::Result::Ok(#v) => #v,
-                        ::std::result::Result::Err(#e) => unsafe {
-                            ::rusty_hermes::__private::throw_error(#raw_rt, &#e)
-                        },
-                    }
-                }));
-                match #result {
-                    ::std::result::Result::Ok(#v) => #v,
-                    ::std::result::Result::Err(#payload) => unsafe {
-                        ::rusty_hermes::__private::throw_panic(#raw_rt, #payload)
-                    },
+                unsafe {
+                    ::rusty_hermes::__private::call_op(#raw_rt, #this, #args_ptr, #argc, Self::__invoke)
                 }
             }
 
@@ -287,7 +308,7 @@ pub fn expand(args: &OpArgs, func: &ItemFn) -> syn::Result<TokenStream> {
             #(#deprecated_attrs)*
             #[allow(deprecated)]
             pub fn create(#rt: &::rusty_hermes::Runtime) -> ::rusty_hermes::Result<::rusty_hermes::Function<'_>> {
-                ::rusty_hermes::__private::create_op(#rt, Self::NAME, #param_count, Self::__trampoline)
+                ::rusty_hermes::__private::create_op(#rt, Self::NAME, Self::__arity(), Self::__trampoline)
             }
 
             /// Register this op on the global object.

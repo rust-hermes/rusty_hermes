@@ -383,11 +383,40 @@ pub(crate) fn clone_pv(rt: &Runtime, kind: i32, pv: *mut c_void) -> Result<*mut 
     Ok(unsafe { cloned.data.pointer })
 }
 
+/// Calls with up to this many arguments pass them without allocating.
+const INLINE_ARGS: usize = 8;
+
+/// The raw values of a call's arguments, inline for short lists.
+pub(crate) enum RawArgs {
+    Inline([HermesValue; INLINE_ARGS], usize),
+    Heap(Vec<HermesValue>),
+}
+
+impl std::ops::Deref for RawArgs {
+    type Target = [HermesValue];
+
+    fn deref(&self) -> &[HermesValue] {
+        match self {
+            RawArgs::Inline(buf, len) => &buf[..*len],
+            RawArgs::Heap(v) => v,
+        }
+    }
+}
+
 /// Borrow the raw values of `args`, checking that each belongs to `rt`.
-pub(crate) fn raw_args(rt: &Runtime, args: &[Value<'_>]) -> Result<Vec<HermesValue>> {
-    args.iter()
-        .map(|a| crate::same_runtime(rt, a.rt).map(|_| a.raw))
-        .collect()
+pub(crate) fn raw_args(rt: &Runtime, args: &[Value<'_>]) -> Result<RawArgs> {
+    for a in args {
+        crate::same_runtime(rt, a.rt)?;
+    }
+    if args.len() <= INLINE_ARGS {
+        let mut buf = [UNDEFINED; INLINE_ARGS];
+        for (slot, a) in buf.iter_mut().zip(args) {
+            *slot = a.raw;
+        }
+        Ok(RawArgs::Inline(buf, args.len()))
+    } else {
+        Ok(RawArgs::Heap(args.iter().map(|a| a.raw).collect()))
+    }
 }
 
 /// Implement the surface shared by every pointer handle type: `runtime()`,
