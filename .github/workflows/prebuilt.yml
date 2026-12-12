@@ -121,6 +121,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: rustup update stable
+      # RUSTC_WRAPPER is set for every job, so cargo needs sccache here too.
+      - uses: mozilla-actions/sccache-action@v0.0.9
       - id: version
         run: |
           version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "libhermes-sys") | .version')
