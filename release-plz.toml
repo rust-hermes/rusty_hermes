@@ -5,7 +5,7 @@
 [workspace]
 # Publish only when a release PR is merged, not on every push to main.
 release_always = false
-git_tag_name = "{{ package }}-v{{ version }}"
+git_tag_name = "{{ package }}/v{{ version }}"
 
 [[package]]
 name = "libhermes-sys"
