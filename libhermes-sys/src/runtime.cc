@@ -255,20 +255,13 @@ int hermes__GCTripwireContext__CreateSnapshotToFile(
 static thread_local std::string t_create_error;
 static thread_local bool t_has_create_error = false;
 
-// Record the exception being handled as the reason creation failed. Must be
-// called from inside a catch block: it rethrows the current exception.
-static void record_create_error() noexcept {
+// Record why creation failed. Never throws: if the message cannot be
+// copied, no reason is reported.
+static void record_create_error(const char* reason) noexcept {
   try {
-    try {
-      throw;
-    } catch (const std::exception& e) {
-      t_create_error = e.what();
-    } catch (...) {
-      t_create_error = "unknown C++ exception";
-    }
+    t_create_error = reason;
     t_has_create_error = true;
   } catch (...) {
-    // Out of memory copying the message: report no reason rather than fail.
     t_create_error.clear();
     t_has_create_error = false;
   }
@@ -296,8 +289,11 @@ HermesRt* hermes__Runtime__New(void) {
   clear_create_error();
   try {
     return finish_new_runtime(facebook::hermes::makeHermesRuntime());
+  } catch (const std::exception& e) {
+    record_create_error(e.what());
+    return nullptr;
   } catch (...) {
-    record_create_error();
+    record_create_error("unknown C++ exception");
     return nullptr;
   }
 }
@@ -316,8 +312,14 @@ HermesRt* hermes__Runtime__NewWithConfig(const HermesRuntimeConfig* cfg) {
     } else if (cfg->gc_tripwire_finalizer) {
       cfg->gc_tripwire_finalizer(cfg->gc_tripwire_user_data);
     }
+  } catch (const std::exception& e) {
+    record_create_error(e.what());
+    if (cfg->gc_tripwire_finalizer) {
+      cfg->gc_tripwire_finalizer(cfg->gc_tripwire_user_data);
+    }
+    return nullptr;
   } catch (...) {
-    record_create_error();
+    record_create_error("unknown C++ exception");
     if (cfg->gc_tripwire_finalizer) {
       cfg->gc_tripwire_finalizer(cfg->gc_tripwire_user_data);
     }
@@ -418,8 +420,11 @@ HermesRt* hermes__Runtime__NewWithConfig(const HermesRuntimeConfig* cfg) {
 
     return finish_new_runtime(
         facebook::hermes::makeHermesRuntime(builder.build()));
+  } catch (const std::exception& e) {
+    record_create_error(e.what());
+    return nullptr;
   } catch (...) {
-    record_create_error();
+    record_create_error("unknown C++ exception");
     return nullptr;
   }
 }
