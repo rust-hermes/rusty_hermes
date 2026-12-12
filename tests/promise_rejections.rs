@@ -16,7 +16,7 @@ impl PromiseRejectionTracker for Recorder {
         assert!(promise.get("then").unwrap().is_object(), "not a promise");
         let message = reason
             .duplicate()
-            .into_object()
+            .and_then(Value::into_object)
             .and_then(|e| e.get("message"))
             .and_then(|m| m.to_rust_string())
             .unwrap_or_default();

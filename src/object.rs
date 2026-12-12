@@ -1,16 +1,17 @@
 use std::any::Any;
 use std::ffi::c_void;
-use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
 use std::rc::Rc;
 
 use libhermes_sys::*;
 
+use crate::callback;
 use crate::convert::into_js_checked;
 use crate::error::{Error, Result, check_error};
+use crate::property_key::{PropertyKey, sealed::RawKey};
 use crate::propnameid::PropNameId;
 use crate::value::{Value, impl_handle};
-use crate::{Array, IntoJs, Runtime, expect_handle, handle_result, same_runtime};
+use crate::{Array, IntoJs, Runtime, handle_result, same_runtime};
 
 /// A JavaScript object handle.
 pub struct Object<'rt> {
@@ -53,23 +54,9 @@ unsafe extern "C" fn host_get_trampoline(
     user_data: *mut c_void,
 ) -> HermesValue {
     let host = unsafe { &**(user_data as *const BoxedHost) };
-    let rt_ref = unsafe { Runtime::borrow_raw(rt) };
-    let name = ManuallyDrop::new(PropNameId {
-        pv: name as *mut c_void,
-        rt: &rt_ref,
-    });
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| host.get(&rt_ref, &name))) {
-        Ok(Ok(v)) => match same_runtime(&rt_ref, v.rt) {
-            Ok(()) => v.into_raw(),
-            // Release a value of another runtime there and report the error.
-            Err(e) => {
-                drop(v);
-                unsafe { crate::__private::throw_error(rt, &e) }
-            }
-        },
-        Ok(Err(e)) => unsafe { crate::__private::throw_error(rt, &e) },
-        Err(p) => unsafe { crate::__private::throw_panic(rt, p) },
-    }
+    let rt = unsafe { Runtime::borrow_raw(rt) };
+    let name = unsafe { callback::borrow_prop_name(&rt, name) };
+    unsafe { callback::guard(&rt, || host.get(&rt, &name)) }
 }
 
 unsafe extern "C" fn host_set_trampoline(
@@ -79,26 +66,10 @@ unsafe extern "C" fn host_set_trampoline(
     user_data: *mut c_void,
 ) {
     let host = unsafe { &**(user_data as *const BoxedHost) };
-    let rt_ref = unsafe { Runtime::borrow_raw(rt) };
-    let name = ManuallyDrop::new(PropNameId {
-        pv: name as *mut c_void,
-        rt: &rt_ref,
-    });
-    let value = ManuallyDrop::new(Value {
-        raw: unsafe { *value },
-        rt: &rt_ref,
-    });
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        host.set(&rt_ref, &name, &value)
-    })) {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => unsafe {
-            crate::__private::throw_error(rt, &e);
-        },
-        Err(p) => unsafe {
-            crate::__private::throw_panic(rt, p);
-        },
-    }
+    let rt = unsafe { Runtime::borrow_raw(rt) };
+    let name = unsafe { callback::borrow_prop_name(&rt, name) };
+    let value = unsafe { callback::borrow_value(&rt, *value) };
+    unsafe { callback::guard(&rt, || host.set(&rt, &name, &value)) }
 }
 
 unsafe extern "C" fn host_names_trampoline(
@@ -107,40 +78,8 @@ unsafe extern "C" fn host_names_trampoline(
     user_data: *mut c_void,
 ) -> *mut *mut c_void {
     let host = unsafe { &**(user_data as *const BoxedHost) };
-    let rt_ref = unsafe { Runtime::borrow_raw(rt) };
-    unsafe { *out_count = 0 };
-    let names = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        host.property_names(&rt_ref)
-    })) {
-        Ok(Ok(names)) => names,
-        Ok(Err(e)) => {
-            unsafe { crate::__private::throw_error(rt, &e) };
-            return std::ptr::null_mut();
-        }
-        Err(p) => {
-            unsafe { crate::__private::throw_panic(rt, p) };
-            return std::ptr::null_mut();
-        }
-    };
-    if let Some(err) = names.iter().find_map(|n| same_runtime(&rt_ref, n.rt).err()) {
-        // Release every name on its own runtime before reporting.
-        drop(names);
-        unsafe { crate::__private::throw_error(rt, &err) };
-        return std::ptr::null_mut();
-    }
-    if names.is_empty() {
-        return std::ptr::null_mut();
-    }
-    let array = unsafe { hermes__Alloc(names.len() * std::mem::size_of::<*mut c_void>()) }
-        as *mut *mut c_void;
-    if array.is_null() {
-        unsafe { crate::__private::throw_error(rt, &Error::RuntimeError("out of memory".into())) };
-        return std::ptr::null_mut();
-    }
-    let count = names.len();
-    for (i, name) in names.into_iter().enumerate() {
-        unsafe { *array.add(i) = name.into_raw() };
-    }
+    let rt = unsafe { Runtime::borrow_raw(rt) };
+    let (array, count) = unsafe { callback::guard(&rt, || host.property_names(&rt)) };
     unsafe { *out_count = count };
     array
 }
@@ -159,145 +98,103 @@ unsafe extern "C" fn typed_state_finalizer(data: *mut c_void) {
     unsafe { crate::deferred::release::<TypedState>(data) };
 }
 
+/// A [`PropertyKey`] as passed to the binding's property functions.
+enum Key<'a> {
+    String(*mut c_void),
+    PropName(*mut c_void),
+    Value(&'a HermesValue),
+}
+
 impl<'rt> Object<'rt> {
     /// Create a new empty JS object.
     ///
-    /// # Panics
-    /// Only if the engine cannot allocate the object.
-    pub fn new(rt: &'rt Runtime) -> Self {
+    /// Fails only if the engine cannot allocate the object.
+    pub fn new(rt: &'rt Runtime) -> Result<Self> {
         let pv = unsafe { hermes__Object__New(rt.raw) };
-        Object {
-            pv: expect_handle(rt, pv, "Object::new"),
+        Ok(Object {
+            pv: handle_result(rt, pv, "Object::new")?,
             rt,
-        }
+        })
     }
 
-    fn with_key<R>(&self, key: &str, f: impl FnOnce(*mut c_void) -> R) -> Result<R> {
-        let key_pv =
-            unsafe { hermes__String__CreateFromUtf8(self.rt.raw, key.as_ptr(), key.len()) };
-        let key_pv = handle_result(self.rt, key_pv, "create property key")?;
-        let out = f(key_pv);
-        unsafe { hermes__String__Release(key_pv) };
-        Ok(out)
+    /// Run `f` with `key` in the form the binding takes, making (and then
+    /// releasing) a temporary JS string for a UTF-8 key.
+    fn with_key<R>(&self, key: &impl PropertyKey, f: impl FnOnce(Key) -> R) -> Result<R> {
+        Ok(match key.raw_key(self.rt)? {
+            RawKey::Utf8(s) => {
+                let pv =
+                    unsafe { hermes__String__CreateFromUtf8(self.rt.raw, s.as_ptr(), s.len()) };
+                let pv = handle_result(self.rt, pv, "create property key")?;
+                let out = f(Key::String(pv));
+                unsafe { hermes__String__Release(pv) };
+                out
+            }
+            RawKey::String(pv) => f(Key::String(pv)),
+            RawKey::PropName(pv) => f(Key::PropName(pv)),
+            RawKey::Value(v) => f(Key::Value(&v)),
+        })
     }
 
-    // -- property access (string keys) -----------------------------------------
+    // -- property access ---------------------------------------------------------
 
-    /// Get a property by name.
-    pub fn get(&self, key: &str) -> Result<Value<'rt>> {
-        let raw = self.with_key(key, |k| unsafe {
-            hermes__Object__GetProperty__String(self.rt.raw, self.pv, k)
+    /// Get a property (JS `obj[key]`).
+    ///
+    /// The key can be a `&str`, a [`PropNameId`], a [`Value`] (computed
+    /// access) or anything else implementing [`PropertyKey`].
+    pub fn get(&self, key: impl PropertyKey) -> Result<Value<'rt>> {
+        let (rt, obj) = (self.rt.raw, self.pv);
+        let raw = self.with_key(&key, |k| unsafe {
+            match k {
+                Key::String(k) => hermes__Object__GetProperty__String(rt, obj, k),
+                Key::PropName(k) => hermes__Object__GetProperty__PropNameID(rt, obj, k),
+                Key::Value(k) => hermes__Object__GetProperty__Value(rt, obj, k),
+            }
         })?;
-        check_error(self.rt.raw)?;
+        check_error(rt)?;
         Ok(unsafe { Value::from_raw(self.rt, raw) })
     }
 
-    /// Set a property by name. Accepts anything convertible with [`IntoJs`].
-    pub fn set(&self, key: &str, val: impl IntoJs<'rt>) -> Result<()> {
+    /// Set a property (JS `obj[key] = val`). Accepts any value convertible
+    /// with [`IntoJs`] and any [`PropertyKey`].
+    pub fn set(&self, key: impl PropertyKey, val: impl IntoJs<'rt>) -> Result<()> {
+        let (rt, obj) = (self.rt.raw, self.pv);
         let v = into_js_checked(self.rt, val)?;
-        let ok = self.with_key(key, |k| unsafe {
-            hermes__Object__SetProperty__String(self.rt.raw, self.pv, k, &v.raw)
+        let ok = self.with_key(&key, |k| unsafe {
+            match k {
+                Key::String(k) => hermes__Object__SetProperty__String(rt, obj, k, &v.raw),
+                Key::PropName(k) => hermes__Object__SetProperty__PropNameID(rt, obj, k, &v.raw),
+                Key::Value(k) => hermes__Object__SetProperty__Value(rt, obj, k, &v.raw),
+            }
         })?;
-        crate::error::check_ok(self.rt.raw, ok, "set")?;
-        Ok(())
+        crate::error::check_ok(rt, ok, "set")
     }
 
     /// Check whether a property exists (JS `key in obj`).
-    pub fn has(&self, key: &str) -> Result<bool> {
+    pub fn has(&self, key: impl PropertyKey) -> Result<bool> {
+        let (rt, obj) = (self.rt.raw, self.pv);
         let mut out = false;
-        let ok = self.with_key(key, |k| unsafe {
-            hermes__Object__HasProperty__String(self.rt.raw, self.pv, k, &mut out)
+        let ok = self.with_key(&key, |k| unsafe {
+            match k {
+                Key::String(k) => hermes__Object__HasProperty__String(rt, obj, k, &mut out),
+                Key::PropName(k) => hermes__Object__HasProperty__PropNameID(rt, obj, k, &mut out),
+                Key::Value(k) => hermes__Object__HasProperty__Value(rt, obj, k, &mut out),
+            }
         })?;
-        crate::error::check_ok(self.rt.raw, ok, "has")?;
+        crate::error::check_ok(rt, ok, "has")?;
         Ok(out)
     }
 
-    /// Delete a property by name.
-    pub fn delete(&self, key: &str) -> Result<()> {
-        let ok = self.with_key(key, |k| unsafe {
-            hermes__Object__DeleteProperty__String(self.rt.raw, self.pv, k)
+    /// Delete a property (JS `delete obj[key]`).
+    pub fn delete(&self, key: impl PropertyKey) -> Result<()> {
+        let (rt, obj) = (self.rt.raw, self.pv);
+        let ok = self.with_key(&key, |k| unsafe {
+            match k {
+                Key::String(k) => hermes__Object__DeleteProperty__String(rt, obj, k),
+                Key::PropName(k) => hermes__Object__DeleteProperty__PropNameID(rt, obj, k),
+                Key::Value(k) => hermes__Object__DeleteProperty__Value(rt, obj, k),
+            }
         })?;
-        crate::error::check_ok(self.rt.raw, ok, "delete")?;
-        Ok(())
-    }
-
-    // -- property access (PropNameID keys) ------------------------------------
-
-    /// Get a property using a [`PropNameId`] key.
-    pub fn get_with_propname(&self, key: &PropNameId<'rt>) -> Result<Value<'rt>> {
-        same_runtime(self.rt, key.rt)?;
-        let raw = unsafe { hermes__Object__GetProperty__PropNameID(self.rt.raw, self.pv, key.pv) };
-        check_error(self.rt.raw)?;
-        Ok(unsafe { Value::from_raw(self.rt, raw) })
-    }
-
-    /// Set a property using a [`PropNameId`] key.
-    pub fn set_with_propname(&self, key: &PropNameId<'rt>, val: impl IntoJs<'rt>) -> Result<()> {
-        same_runtime(self.rt, key.rt)?;
-        let v = into_js_checked(self.rt, val)?;
-        let ok = unsafe {
-            hermes__Object__SetProperty__PropNameID(self.rt.raw, self.pv, key.pv, &v.raw)
-        };
-        crate::error::check_ok(self.rt.raw, ok, "set_with_propname")?;
-        Ok(())
-    }
-
-    /// Check whether a property exists using a [`PropNameId`] key.
-    pub fn has_with_propname(&self, key: &PropNameId<'rt>) -> Result<bool> {
-        same_runtime(self.rt, key.rt)?;
-        let mut out = false;
-        let ok = unsafe {
-            hermes__Object__HasProperty__PropNameID(self.rt.raw, self.pv, key.pv, &mut out)
-        };
-        crate::error::check_ok(self.rt.raw, ok, "has_with_propname")?;
-        Ok(out)
-    }
-
-    /// Delete a property using a [`PropNameId`] key.
-    pub fn delete_with_propname(&self, key: &PropNameId<'rt>) -> Result<()> {
-        same_runtime(self.rt, key.rt)?;
-        let ok =
-            unsafe { hermes__Object__DeleteProperty__PropNameID(self.rt.raw, self.pv, key.pv) };
-        crate::error::check_ok(self.rt.raw, ok, "delete_with_propname")?;
-        Ok(())
-    }
-
-    // -- computed property access (Value key) ----------------------------------
-
-    /// Get a property using a [`Value`] key (computed property access).
-    pub fn get_with_value(&self, key: &Value<'rt>) -> Result<Value<'rt>> {
-        same_runtime(self.rt, key.rt)?;
-        let raw = unsafe { hermes__Object__GetProperty__Value(self.rt.raw, self.pv, &key.raw) };
-        check_error(self.rt.raw)?;
-        Ok(unsafe { Value::from_raw(self.rt, raw) })
-    }
-
-    /// Set a property using a [`Value`] key (computed property access).
-    pub fn set_with_value(&self, key: &Value<'rt>, val: impl IntoJs<'rt>) -> Result<()> {
-        same_runtime(self.rt, key.rt)?;
-        let v = into_js_checked(self.rt, val)?;
-        let ok =
-            unsafe { hermes__Object__SetProperty__Value(self.rt.raw, self.pv, &key.raw, &v.raw) };
-        crate::error::check_ok(self.rt.raw, ok, "set_with_value")?;
-        Ok(())
-    }
-
-    /// Check whether a property exists using a [`Value`] key.
-    pub fn has_with_value(&self, key: &Value<'rt>) -> Result<bool> {
-        same_runtime(self.rt, key.rt)?;
-        let mut out = false;
-        let ok =
-            unsafe { hermes__Object__HasProperty__Value(self.rt.raw, self.pv, &key.raw, &mut out) };
-        crate::error::check_ok(self.rt.raw, ok, "has_with_value")?;
-        Ok(out)
-    }
-
-    /// Delete a property using a [`Value`] key (computed property access).
-    pub fn delete_with_value(&self, key: &Value<'rt>) -> Result<()> {
-        same_runtime(self.rt, key.rt)?;
-        let ok = unsafe { hermes__Object__DeleteProperty__Value(self.rt.raw, self.pv, &key.raw) };
-        crate::error::check_ok(self.rt.raw, ok, "delete_with_value")?;
-        Ok(())
+        crate::error::check_ok(rt, ok, "delete")
     }
 
     /// Get all enumerable string-keyed property names as an [`Array`],
@@ -367,15 +264,6 @@ impl<'rt> Object<'rt> {
         crate::error::clear_pending(self.rt.raw, unsafe {
             hermes__Object__IsHostObject(self.rt.raw, self.pv)
         })
-    }
-
-    /// JS `===` on object identity. Objects from different runtimes are never
-    /// equal.
-    pub fn strict_equals(&self, other: &Object<'rt>) -> bool {
-        std::ptr::eq(self.rt.raw, other.rt.raw)
-            && crate::error::clear_pending(self.rt.raw, unsafe {
-                hermes__Object__StrictEquals(self.rt.raw, self.pv, other.pv)
-            })
     }
 
     /// JS `obj instanceof func`. Fails if `func` is not callable.
@@ -571,13 +459,6 @@ impl<'rt> Object<'rt> {
     }
 
     // -- unique ID (Hermes-specific) -------------------------------------------
-
-    /// Get the unique ID for this object (Hermes-specific).
-    pub fn unique_id(&self) -> u64 {
-        crate::error::clear_pending(self.rt.raw, unsafe {
-            hermes__Object__GetUniqueID(self.rt.raw, self.pv)
-        })
-    }
 }
 
 impl_handle!(
@@ -585,11 +466,8 @@ impl_handle!(
     "object",
     HermesValueKind_Object,
     hermes__Object__Release,
-    into_object
+    into_object,
+    strict_equals = hermes__Object__StrictEquals,
+    unique_id = hermes__Object__GetUniqueID,
+    debug = pointer
 );
-
-impl std::fmt::Debug for Object<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Object({:?})", self.pv)
-    }
-}

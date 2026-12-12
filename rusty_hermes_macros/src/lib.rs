@@ -76,8 +76,34 @@ pub fn derive_from_js(input: TokenStream) -> TokenStream {
 /// `IntoJs`; a `Result<T, E>` return (with `E: Into<rusty_hermes::Error>`) is
 /// thrown into JavaScript as an exception. The JS name is the function name
 /// (without any `r#` prefix); use `#[hermes_op(name = "customName")]` to
-/// override it. `async`, `const`, `unsafe`, `extern` and generic functions
-/// (including `where` clauses) are rejected.
+/// override it. `async`, `const`, `unsafe`, `extern`, type- or const-generic
+/// functions and `where` clauses are rejected.
+///
+/// # Handles, the runtime and `this`
+///
+/// An op may declare one lifetime parameter (without bounds), the lifetime
+/// of the runtime it is called on, and use it in handle arguments and return
+/// values (`Value<'rt>`, `Object<'rt>`, `Function<'rt>`, ...). Elided
+/// lifetimes (`Value<'_>`) work wherever Rust's elision rules allow them.
+/// Two kinds of parameters take no JavaScript argument and may appear
+/// anywhere in the list:
+///
+/// - `&Runtime` (or `&'rt Runtime`): the runtime the op is called on.
+/// - `rusty_hermes::This<T>`: the call's `this`, converted with `FromJs`.
+///
+/// ```ignore
+/// #[hermes_op]
+/// fn set_on_this<'rt>(rt: &'rt Runtime, this: This<Object<'rt>>, key: String, v: Value<'rt>)
+///     -> Result<Object<'rt>>
+/// {
+///     this.set(key.as_str(), v)?;
+///     Ok(this.into_inner())
+/// }
+/// ```
+///
+/// The created function's `length` counts only the JavaScript
+/// arguments (2 above). As for closures, returning a handle of another
+/// runtime throws an error into JavaScript.
 ///
 /// Doc comments and `#[cfg]` apply to the generated type, `#[deprecated]` to
 /// its associated items;

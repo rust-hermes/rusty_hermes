@@ -46,6 +46,8 @@
 mod array;
 mod array_buffer;
 mod bigint;
+mod callback;
+mod code_coverage;
 mod convert;
 mod deferred;
 mod error;
@@ -57,6 +59,7 @@ mod object;
 mod persistent;
 mod prepared_js;
 mod promise;
+mod property_key;
 mod propnameid;
 mod runtime_data;
 mod string;
@@ -68,15 +71,17 @@ mod weak_object;
 pub use array::Array;
 pub use array_buffer::{ArrayBuffer, MutableBuffer};
 pub use bigint::BigInt;
+pub use code_coverage::ExecutedFunction;
 pub use convert::{FromJs, IntoJs};
 pub use error::{Error, JsErrorKind, Result};
 pub use event_loop::{EventLoopControl, Task};
-pub use function::{Function, HostFn};
+pub use function::{Function, HostFn, This};
 pub use instrumentation::{HeapSnapshotOptions, HeapStatsUpdate};
 pub use object::{HostObject, Object};
 pub use persistent::Persistent;
 pub use prepared_js::PreparedJavaScript;
 pub use promise::PromiseRejectionTracker;
+pub use property_key::PropertyKey;
 pub use propnameid::PropNameId;
 pub use runtime_data::RuntimeDataKey;
 pub use rusty_hermes_macros::{FromJs, IntoJs, hermes_op};
@@ -112,13 +117,28 @@ pub mod __private {
 
     pub use libhermes_sys::{HermesRt, HermesValue};
 
-    pub use crate::function::{FromJsArg, IntoJsRet};
-    use crate::{Error, Function, Result, Runtime};
+    pub use crate::function::{FromJsArg, IntoJsRet, OpArgs};
+    use crate::{Error, Function, Result, Runtime, Value};
     use libhermes_sys::HermesHostFunctionCallback;
 
-    /// Return an undefined `HermesValue` (used as default for missing args).
-    pub fn undefined_value() -> HermesValue {
-        crate::value::UNDEFINED
+    /// Run an op's `invoke` function as a host function callback: the shared
+    /// wrapper borrows `this` and the arguments, catches panics, throws
+    /// errors into JavaScript and checks the returned value's runtime.
+    ///
+    /// # Safety
+    /// The arguments must be those the binding passed to the op's
+    /// [`HermesHostFunctionCallback`].
+    pub unsafe fn call_op<F>(
+        rt: *mut HermesRt,
+        this: *const HermesValue,
+        args: *const HermesValue,
+        argc: usize,
+        invoke: F,
+    ) -> HermesValue
+    where
+        F: for<'a> FnOnce(&'a Runtime, &Value<'a>, &[Value<'a>]) -> Result<Value<'a>>,
+    {
+        unsafe { crate::callback::call_host_function(rt, this, args, argc, invoke) }
     }
 
     /// Borrow the argument array passed to a host function callback.
@@ -141,7 +161,7 @@ pub mod __private {
     /// `rt` must be the runtime the callback was invoked on.
     pub unsafe fn throw_error(rt: *mut HermesRt, err: &Error) -> HermesValue {
         crate::throw_error_raw(rt, err);
-        undefined_value()
+        crate::value::UNDEFINED
     }
 
     /// Convert a caught panic payload into a pending JS error.
@@ -250,9 +270,7 @@ pub(crate) fn same_runtime(a: &Runtime, b: &Runtime) -> Result<()> {
     if std::ptr::eq(a.raw, b.raw) {
         Ok(())
     } else {
-        Err(Error::RuntimeError(
-            "value belongs to a different runtime".into(),
-        ))
+        Err(Error::WrongRuntime)
     }
 }
 
@@ -383,10 +401,10 @@ impl TripwireContext<'_> {
         if code == 0 {
             Ok(())
         } else {
-            Err(Error::RuntimeError(format!(
-                "failed to write a heap snapshot to {path}: {}",
-                std::io::Error::from_raw_os_error(code)
-            )))
+            Err(Error::io(
+                format_args!("failed to write a heap snapshot to {path}"),
+                &std::io::Error::from_raw_os_error(code),
+            ))
         }
     }
 }
@@ -1115,7 +1133,7 @@ impl Runtime {
         let copy = value.duplicate();
         let mut raw = value.into_raw();
         unsafe { hermes__Runtime__SetLastException(self.raw, &mut raw) };
-        Some(copy)
+        copy.ok()
     }
 
     // -- GC -----------------------------------------------------------------------
@@ -1241,7 +1259,7 @@ impl Runtime {
     /// engine was built without the profiler, as on WebAssembly.
     pub fn enable_sampling_profiler_with_rate(hz: f64) -> Result<()> {
         if !(hz.is_finite() && hz > 0.0 && (1.0 / hz).is_finite()) {
-            return Err(Error::RuntimeError(format!(
+            return Err(Error::InvalidArgument(format!(
                 "sampling profiler rate must be finite and positive, got {hz}"
             )));
         }
@@ -1262,7 +1280,7 @@ impl Runtime {
     /// Dump the sampled profiler trace to a file.
     pub fn dump_sampled_trace_to_file(filename: &str) -> Result<()> {
         let c_str = std::ffi::CString::new(filename)
-            .map_err(|_| Error::RuntimeError("filename contains a NUL byte".into()))?;
+            .map_err(|_| Error::InvalidArgument("filename contains a NUL byte".into()))?;
         if unsafe { hermes__DumpSampledTraceToFile(c_str.as_ptr()) } {
             Ok(())
         } else {
@@ -1335,6 +1353,48 @@ impl Runtime {
     /// Disable the code coverage profiler.
     pub fn disable_code_coverage_profiler() {
         unsafe { hermes__DisableCodeCoverageProfiler() }
+    }
+
+    /// The functions each live runtime has run while the code coverage
+    /// profiler was enabled, keyed by the runtime's GC name
+    /// ([`RuntimeConfigBuilder::gc_name`]).
+    ///
+    /// Each runtime lists every function it has run since it was created,
+    /// in no particular order. Hermes's internal JavaScript (such as
+    /// `Extensions.js`) is included, while this crate's own helper script
+    /// is left out. Disabling the profiler stops the recording but keeps
+    /// what was recorded; a runtime's record ends with the runtime.
+    ///
+    /// Runtimes that share a GC name share a key, and the engine then
+    /// reports only one of them. Every runtime without a `gc_name` is named
+    /// `""`. Give each runtime a distinct `gc_name` to tell them apart.
+    ///
+    /// ```
+    /// use rusty_hermes::{Runtime, RuntimeConfig};
+    ///
+    /// Runtime::enable_code_coverage_profiler();
+    /// let rt = Runtime::with_config(RuntimeConfig::builder().gc_name("docs").build())?;
+    /// rt.eval_with_url("function f() {} f();", "main.js")?;
+    /// Runtime::disable_code_coverage_profiler();
+    ///
+    /// let executed = Runtime::executed_functions()?;
+    /// assert!(executed["docs"].iter().any(|f| f.source == "main.js"));
+    /// # Ok::<(), rusty_hermes::Error>(())
+    /// ```
+    pub fn executed_functions() -> Result<HashMap<String, Vec<ExecutedFunction>>> {
+        let mut len = 0usize;
+        let ptr = unsafe { hermes__GetExecutedFunctionsAlloc(&mut len) };
+        if ptr.is_null() {
+            return Err(Error::RuntimeError(
+                "failed to read the code coverage results".into(),
+            ));
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) };
+        let executed = code_coverage::decode(bytes);
+        unsafe { hermes__Free(ptr.cast()) };
+        executed.ok_or_else(|| {
+            Error::RuntimeError("malformed code coverage results from the engine".into())
+        })
     }
 
     /// Create a temporary non-owning reference to the runtime from a raw pointer.

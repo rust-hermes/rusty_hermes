@@ -24,7 +24,7 @@ impl<'rt> IntoJs<'rt> for Value<'rt> {
 
 impl<'rt> IntoJs<'rt> for &Value<'rt> {
     fn into_js(self, _rt: &'rt Runtime) -> Result<Value<'rt>> {
-        Ok(self.duplicate())
+        self.duplicate()
     }
 }
 
@@ -48,7 +48,7 @@ macro_rules! impl_into_js_for_handles {
 
         impl<'rt> IntoJs<'rt> for &$ty<'rt> {
             fn into_js(self, _rt: &'rt Runtime) -> Result<Value<'rt>> {
-                Ok(self.duplicate().into())
+                Ok(self.duplicate()?.into())
             }
         }
     )* };
@@ -175,7 +175,7 @@ fn object_from_iter<'rt, T: IntoJs<'rt>>(
     rt: &'rt Runtime,
     items: impl IntoIterator<Item = (String, T)>,
 ) -> Result<Value<'rt>> {
-    let obj = Object::new(rt);
+    let obj = Object::new(rt)?;
     for (key, val) in items {
         obj.set(&key, val)?;
     }
@@ -210,7 +210,7 @@ impl<'rt, T: IntoJs<'rt>> IntoJs<'rt> for std::collections::BTreeSet<T> {
 
 impl<'rt> FromJs<'rt> for Value<'rt> {
     fn from_js(_rt: &'rt Runtime, value: &Value<'rt>) -> Result<Self> {
-        Ok(value.duplicate())
+        value.duplicate()
     }
 }
 
@@ -218,7 +218,7 @@ macro_rules! impl_from_js_for_handles {
     ($($ty:ident => $conv:ident),*) => { $(
         impl<'rt> FromJs<'rt> for $ty<'rt> {
             fn from_js(_rt: &'rt Runtime, value: &Value<'rt>) -> Result<Self> {
-                value.duplicate().$conv()
+                value.duplicate()?.$conv()
             }
         }
     )* };
@@ -334,7 +334,7 @@ fn integer_from_js<'rt, T: JsInteger>(_rt: &'rt Runtime, value: &Value<'rt>) -> 
         };
     }
     if value.is_bigint()
-        && let Ok(big) = value.duplicate().into_bigint()
+        && let Ok(big) = value.duplicate().and_then(Value::into_bigint)
         && let Some(result) = T::from_bigint(&big)
     {
         return result.map_err(|_| {
@@ -378,7 +378,7 @@ fn collect_array<'rt, T: FromJs<'rt>, C: Extend<T> + Default>(
     rt: &'rt Runtime,
     value: &Value<'rt>,
 ) -> Result<C> {
-    let arr = value.duplicate().into_array()?;
+    let arr = value.duplicate()?.into_array()?;
     let len = arr.len()?;
     let mut out = C::default();
     for i in 0..len {
@@ -391,7 +391,7 @@ fn collect_object<'rt, T: FromJs<'rt>, C: Extend<(String, T)> + Default>(
     rt: &'rt Runtime,
     value: &Value<'rt>,
 ) -> Result<C> {
-    let obj = value.duplicate().into_object()?;
+    let obj = value.duplicate()?.into_object()?;
     // Own keys only: inherited enumerable properties are not entries.
     let names = obj.keys()?;
     let len = names.len()?;
@@ -400,7 +400,7 @@ fn collect_object<'rt, T: FromJs<'rt>, C: Extend<(String, T)> + Default>(
         let name = names.get(i)?;
         // Look the value up by the name itself; a key with an unpaired
         // surrogate would not survive a round trip through a Rust `String`.
-        let val = obj.get_with_value(&name)?;
+        let val = obj.get(&name)?;
         let key = String::from_js(rt, &name)?;
         out.extend(std::iter::once((key, T::from_js(rt, &val)?)));
     }
