@@ -212,7 +212,11 @@ impl<'rt> Value<'rt> {
         is: unsafe extern "C" fn(*mut HermesRt, *const c_void) -> bool,
         make: fn(*mut c_void, &'rt Runtime) -> T,
     ) -> Result<T> {
-        if !self.is_object() || !unsafe { is(self.rt.raw, self.raw.data.pointer) } {
+        if !self.is_object()
+            || !crate::error::clear_pending(self.rt.raw, unsafe {
+                is(self.rt.raw, self.raw.data.pointer)
+            })
+        {
             return Err(self.type_error(expected));
         }
         let (pv, rt) = self.take_pointer();
@@ -318,9 +322,10 @@ impl<'rt> Value<'rt> {
 
     // -- comparison ------------------------------------------------------------
 
-    /// JS `===`. Values from different runtimes are never equal.
+    /// JS `===`. Values from different runtimes are never equal, primitives
+    /// included.
     pub fn strict_equals(&self, other: &Value<'rt>) -> bool {
-        if self.raw.kind != other.raw.kind {
+        if self.raw.kind != other.raw.kind || !std::ptr::eq(self.rt.raw, other.rt.raw) {
             return false;
         }
         match self.raw.kind {
@@ -328,9 +333,6 @@ impl<'rt> Value<'rt> {
             HermesValueKind_Boolean => self.as_bool() == other.as_bool(),
             HermesValueKind_Number => self.as_number() == other.as_number(),
             _ => {
-                if !std::ptr::eq(self.rt.raw, other.rt.raw) {
-                    return false;
-                }
                 let eq = unsafe { hermes__Value__StrictEquals(self.rt.raw, &self.raw, &other.raw) };
                 unsafe { crate::error::discard_pending_error(self.rt.raw) };
                 eq

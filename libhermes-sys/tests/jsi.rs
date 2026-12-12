@@ -125,7 +125,7 @@ fn host_function_error_is_a_js_exception() {
         // Uncaught, it surfaces as a pending error on the runtime.
         let _ = eval(rt, b"fail()");
         assert!(hermes__Runtime__HasPendingError(rt));
-        let msg = hermes__Runtime__GetAndClearErrorMessage(rt);
+        let msg = hermes__Runtime__GetAndClearErrorMessage(rt, std::ptr::null_mut());
         assert_eq!(
             std::ffi::CStr::from_ptr(msg).to_str().unwrap(),
             "boom from native"
@@ -200,7 +200,7 @@ fn failing_predicates_report_errors() {
             rt, proxy, key, &mut out
         ));
         assert!(hermes__Runtime__HasPendingError(rt));
-        let msg = hermes__Runtime__GetAndClearErrorMessage(rt);
+        let msg = hermes__Runtime__GetAndClearErrorMessage(rt, std::ptr::null_mut());
         assert_eq!(std::ffi::CStr::from_ptr(msg).to_str().unwrap(), "trap");
         hermes__Free(msg.cast());
         let mut err = hermes__Runtime__GetAndClearError(rt);

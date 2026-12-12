@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fmt;
 
 use libhermes_sys::*;
@@ -20,8 +22,12 @@ pub(crate) fn check_error(rt: *mut HermesRt) -> Result<()> {
         // Read before draining: a thrown `undefined` and a native failure
         // both drain to an undefined value.
         let has_value = hermes__Runtime__HasPendingErrorValue(rt);
-        let message = take_c_string(hermes__Runtime__GetAndClearErrorMessage(rt));
-        let stack = take_c_string(hermes__Runtime__GetAndClearErrorStack(rt));
+        let mut message_len = 0;
+        let message_ptr = hermes__Runtime__GetAndClearErrorMessage(rt, &mut message_len);
+        let message = take_c_string(message_ptr, message_len);
+        let mut stack_len = 0;
+        let stack_ptr = hermes__Runtime__GetAndClearErrorStack(rt, &mut stack_len);
+        let stack = take_c_string(stack_ptr, stack_len);
         let mut err_val = hermes__Runtime__GetAndClearError(rt);
 
         let message = match message {
@@ -44,21 +50,77 @@ pub(crate) fn check_error(rt: *mut HermesRt) -> Result<()> {
         // Ownership of any pointer moves into the runtime.
         hermes__Runtime__SetLastException(rt, &mut err_val);
 
-        Err(Error::JsException {
+        let err = Error::JsException {
             message,
             name,
             stack,
-        })
+        };
+        remember_last_thrown(rt, &err);
+        Err(err)
     }
 }
 
-/// Take ownership of a C string allocated by the binding, or `None` if null.
-unsafe fn take_c_string(ptr: *mut std::os::raw::c_char) -> Option<String> {
+thread_local! {
+    /// Per runtime, the [`Error::JsException`] reported for the value now
+    /// held as its last exception. Runtimes are `!Send`, so a thread-local
+    /// map keyed by the runtime's address is enough; entries are removed when
+    /// the runtime is dropped.
+    static LAST_THROWN: RefCell<HashMap<usize, Error>> = RefCell::new(HashMap::new());
+}
+
+fn remember_last_thrown(rt: *mut HermesRt, err: &Error) {
+    let _ = LAST_THROWN.try_with(|m| m.borrow_mut().insert(rt as usize, err.clone()));
+}
+
+/// True if `err` is the error [`check_error`] reported for the value that
+/// is currently the runtime's last exception, so throwing `err` should
+/// rethrow that value instead of building a new error object.
+pub(crate) fn is_last_thrown(rt: *mut HermesRt, err: &Error) -> bool {
+    LAST_THROWN
+        .try_with(|m| m.borrow().get(&(rt as usize)) == Some(err))
+        .unwrap_or(false)
+}
+
+/// Forget the bookkeeping for a runtime that is being deleted.
+pub(crate) fn forget_runtime(rt: *mut HermesRt) {
+    let _ = LAST_THROWN.try_with(|m| m.borrow_mut().remove(&(rt as usize)));
+}
+
+/// Turn the `bool` result of a binding call into a `Result`. On `false`,
+/// return the pending error, or a generic [`Error::RuntimeError`] naming
+/// `what` if the binding recorded none, so a failure is never reported as
+/// success.
+pub(crate) fn check_ok(rt: *mut HermesRt, ok: bool, what: &str) -> Result<()> {
+    if ok {
+        return Ok(());
+    }
+    check_error(rt)?;
+    Err(Error::RuntimeError(format!("{what} failed")))
+}
+
+/// Pass through the result of an infallible binding getter (a predicate, an
+/// id, a size), clearing any error the call left pending. The binding
+/// reports such failures with a sentinel (`false`, `0`, null), which these
+/// wrappers return as is; the error must not outlive the call, or the next
+/// unrelated operation would report it.
+pub(crate) fn clear_pending<T>(rt: *mut HermesRt, value: T) -> T {
+    unsafe {
+        if hermes__Runtime__HasPendingError(rt) {
+            discard_pending_error(rt);
+        }
+    }
+    value
+}
+
+/// Take ownership of a `len`-byte string allocated by the binding, or `None`
+/// if null. The bytes may contain NULs.
+unsafe fn take_c_string(ptr: *mut std::os::raw::c_char, len: usize) -> Option<String> {
     if ptr.is_null() {
         return None;
     }
     unsafe {
-        let s = std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned();
+        let bytes = std::slice::from_raw_parts(ptr.cast::<u8>(), len);
+        let s = String::from_utf8_lossy(bytes).into_owned();
         hermes__Free(ptr.cast());
         Some(s)
     }
@@ -98,8 +160,8 @@ unsafe fn read_string_property(
 /// Drop a pending error without reporting it.
 pub(crate) unsafe fn discard_pending_error(rt: *mut HermesRt) {
     unsafe {
-        hermes__Free(hermes__Runtime__GetAndClearErrorMessage(rt).cast());
-        hermes__Free(hermes__Runtime__GetAndClearErrorStack(rt).cast());
+        hermes__Free(hermes__Runtime__GetAndClearErrorMessage(rt, std::ptr::null_mut()).cast());
+        hermes__Free(hermes__Runtime__GetAndClearErrorStack(rt, std::ptr::null_mut()).cast());
         let mut v = hermes__Runtime__GetAndClearError(rt);
         if is_pointer_kind(v.kind) {
             hermes__Value__Release(&mut v);
@@ -168,6 +230,12 @@ impl Error {
 
     /// The JS error class and message this error should be thrown as when it
     /// crosses into JavaScript (for example from a host function).
+    ///
+    /// A [`Error::JsException`] whose name is not one of the built-in classes
+    /// maps to [`JsErrorKind::Error`]; when thrown, the error object's `name`
+    /// property is then set to that name. A `JsException` that was reported
+    /// for a value JavaScript threw is rethrown as that original value
+    /// instead, as long as it is still the runtime's last exception.
     pub fn js_class_and_message(&self) -> (JsErrorKind, String) {
         match self {
             Error::JsException { message, name, .. } => (
@@ -189,7 +257,13 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::JsException { message, name, .. } => match name {
-                Some(name) if !message.starts_with(name.as_str()) => {
+                // Skip the name only when the message already carries it as
+                // a `"{name}: "` prefix (as JSI's messages sometimes do).
+                Some(name)
+                    if !message
+                        .strip_prefix(name.as_str())
+                        .is_some_and(|rest| rest.starts_with(": ")) =>
+                {
                     write!(f, "JavaScript exception: {name}: {message}")
                 }
                 _ => write!(f, "JavaScript exception: {message}"),
@@ -273,3 +347,87 @@ impl JsErrorKind {
 
 /// Convenience alias.
 pub type Result<T> = std::result::Result<T, Error>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Runtime;
+
+    fn set_pending(rt: *mut HermesRt, msg: &str) {
+        unsafe { hermes__Runtime__SetPendingErrorMessage(rt, msg.as_ptr(), msg.len()) };
+    }
+
+    #[test]
+    fn check_ok_reports_pending_error_or_generic_failure() {
+        let rt = Runtime::new().unwrap();
+        let raw = rt.as_raw();
+        assert_eq!(check_ok(raw, true, "op"), Ok(()));
+        // `false` without a recorded error is still a failure.
+        assert_eq!(
+            check_ok(raw, false, "op"),
+            Err(Error::RuntimeError("op failed".into()))
+        );
+        set_pending(raw, "engine said no");
+        assert_eq!(
+            check_ok(raw, false, "op"),
+            Err(Error::Native("engine said no".into()))
+        );
+        assert!(!unsafe { hermes__Runtime__HasPendingError(raw) });
+    }
+
+    #[test]
+    fn clear_pending_drops_the_error_and_keeps_the_value() {
+        let rt = Runtime::new().unwrap();
+        let raw = rt.as_raw();
+        set_pending(raw, "stale");
+        assert_eq!(clear_pending(raw, 7u64), 7);
+        assert!(!unsafe { hermes__Runtime__HasPendingError(raw) });
+        // The next unrelated operation is not blamed for it.
+        assert_eq!(rt.eval("1").unwrap().as_number(), Some(1.0));
+        assert_eq!(clear_pending(raw, false), false);
+    }
+
+    #[test]
+    fn sentinel_getters_clear_a_pending_error() {
+        let rt = Runtime::new().unwrap();
+        let raw = rt.as_raw();
+        let obj = rt.eval("({})").unwrap().into_object().unwrap();
+        let checks: Vec<Box<dyn Fn()>> = vec![
+            Box::new(|| {
+                let _ = obj.is_array();
+            }),
+            Box::new(|| {
+                let _ = obj.is_function();
+            }),
+            Box::new(|| {
+                let _ = obj.is_host_object();
+            }),
+            Box::new(|| {
+                let _ = obj.strict_equals(&obj);
+            }),
+            Box::new(|| {
+                let _ = obj.unique_id();
+            }),
+            Box::new(|| {
+                let _ = obj.has_native_state();
+            }),
+            Box::new(|| {
+                let _ = obj.native_state::<u8>();
+            }),
+            Box::new(|| {
+                let _ = obj.native_state_raw();
+            }),
+            Box::new(|| {
+                let _ = obj.host_object_data();
+            }),
+            Box::new(|| {
+                let _ = rt.is_inspectable();
+            }),
+        ];
+        for check in &checks {
+            set_pending(raw, "stale");
+            check();
+            assert!(!unsafe { hermes__Runtime__HasPendingError(raw) });
+        }
+    }
+}

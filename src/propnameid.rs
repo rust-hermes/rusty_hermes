@@ -129,12 +129,16 @@ impl<'rt> PropNameId<'rt> {
     /// Check if two property names are equal.
     pub fn equals(&self, other: &PropNameId<'rt>) -> bool {
         std::ptr::eq(self.rt.raw, other.rt.raw)
-            && unsafe { hermes__PropNameID__Equals(self.rt.raw, self.pv, other.pv) }
+            && crate::error::clear_pending(self.rt.raw, unsafe {
+                hermes__PropNameID__Equals(self.rt.raw, self.pv, other.pv)
+            })
     }
 
     /// Get the unique ID for this property name (Hermes-specific).
     pub fn unique_id(&self) -> u64 {
-        unsafe { hermes__PropNameID__GetUniqueID(self.rt.raw, self.pv) }
+        crate::error::clear_pending(self.rt.raw, unsafe {
+            hermes__PropNameID__GetUniqueID(self.rt.raw, self.pv)
+        })
     }
 
     /// Consume the handle and return the raw pointer (ownership transfers to

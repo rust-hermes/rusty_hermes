@@ -204,8 +204,12 @@ struct HermesRt {
   // Pending error state. A JS error has a value and a message (and usually a
   // stack); a native error has only a message.
   jsi::Value* pending_js_error = nullptr;
+  // Both are NUL-terminated for convenience but may contain NULs; the
+  // lengths are authoritative.
   char* pending_error_message = nullptr;
+  size_t pending_error_message_len = 0;
   char* pending_error_stack = nullptr;
+  size_t pending_error_stack_len = 0;
 
   // The most recently drained thrown value, retained for inspection.
   jsi::Value* last_exception = nullptr;
@@ -226,9 +230,16 @@ struct HermesRt {
     pending_js_error = nullptr;
     free(pending_error_message);
     pending_error_message = nullptr;
+    pending_error_message_len = 0;
     free(pending_error_stack);
     pending_error_stack = nullptr;
+    pending_error_stack_len = 0;
   }
+
+  // Replace the pending message (copied). On allocation failure the message
+  // is dropped.
+  void setMessage(const char* msg, size_t len);
+  void setStack(const char* stack, size_t len);
 
   ~HermesRt();
 };
@@ -269,9 +280,21 @@ static uint16_t* alloc_u16string(const std::u16string& s, size_t* out_len) {
   return out;
 }
 
+void HermesRt::setMessage(const char* msg, size_t len) {
+  free(pending_error_message);
+  pending_error_message = dup_bytes(msg, len);
+  pending_error_message_len = pending_error_message ? len : 0;
+}
+
+void HermesRt::setStack(const char* stack, size_t len) {
+  free(pending_error_stack);
+  pending_error_stack = dup_bytes(stack, len);
+  pending_error_stack_len = pending_error_stack ? len : 0;
+}
+
 static void set_native_error(HermesRt* hrt, const char* msg) {
   hrt->clearError();
-  hrt->pending_error_message = dup_bytes(msg, strlen(msg));
+  hrt->setMessage(msg, strlen(msg));
 }
 
 // Heap exhaustion (HERMESVM_EXCEPTION_ON_OOM) arrives as a C++ exception
@@ -282,7 +305,7 @@ static void set_oom_error(HermesRt* hrt, const char* detail) {
   size_t nl = msg.find('\n');
   if (nl != std::string::npos) msg.resize(nl);
   hrt->clearError();
-  hrt->pending_error_message = dup_bytes(msg.data(), msg.size());
+  hrt->setMessage(msg.data(), msg.size());
 }
 
 static void set_js_error(HermesRt* hrt, const jsi::JSError& e) {
@@ -301,10 +324,10 @@ static void set_js_error(HermesRt* hrt, const jsi::JSError& e) {
     } catch (...) {
     }
   }
-  hrt->pending_error_message = dup_bytes(msg.data(), msg.size());
+  hrt->setMessage(msg.data(), msg.size());
   const std::string& stack = e.getStack();
   if (!stack.empty()) {
-    hrt->pending_error_stack = dup_bytes(stack.data(), stack.size());
+    hrt->setStack(stack.data(), stack.size());
   }
 }
 
@@ -533,8 +556,9 @@ static void release_c_value(HermesValue& val) {
     hrt->clearError();
     throw jsi::JSError(runtime, std::move(v));
   }
-  std::string msg =
-      hrt->pending_error_message ? hrt->pending_error_message : "unknown error";
+  std::string msg = hrt->pending_error_message
+      ? std::string(hrt->pending_error_message, hrt->pending_error_message_len)
+      : std::string("unknown error");
   hrt->clearError();
   throw jsi::JSError(runtime, msg);
 }
@@ -1197,15 +1221,21 @@ struct HermesValue hermes__Runtime__GetAndClearError(HermesRt* hrt) {
   return make_undefined();
 }
 
-char* hermes__Runtime__GetAndClearErrorMessage(HermesRt* hrt) {
+char* hermes__Runtime__GetAndClearErrorMessage(
+    HermesRt* hrt,
+    size_t* out_len) {
   char* msg = hrt->pending_error_message;
+  if (out_len) *out_len = hrt->pending_error_message_len;
   hrt->pending_error_message = nullptr;
+  hrt->pending_error_message_len = 0;
   return msg; // Caller must hermes__Free() this.
 }
 
-char* hermes__Runtime__GetAndClearErrorStack(HermesRt* hrt) {
+char* hermes__Runtime__GetAndClearErrorStack(HermesRt* hrt, size_t* out_len) {
   char* stack = hrt->pending_error_stack;
+  if (out_len) *out_len = hrt->pending_error_stack_len;
   hrt->pending_error_stack = nullptr;
+  hrt->pending_error_stack_len = 0;
   return stack; // Caller must hermes__Free() this.
 }
 
@@ -1214,7 +1244,7 @@ void hermes__Runtime__SetPendingErrorMessage(
     const char* msg,
     size_t len) {
   hrt->clearError();
-  hrt->pending_error_message = dup_bytes(msg, len);
+  hrt->setMessage(msg, len);
 }
 
 void hermes__Runtime__SetPendingErrorValue(
