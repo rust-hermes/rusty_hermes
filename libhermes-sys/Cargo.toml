@@ -30,3 +30,4 @@ memory-instrumentation = []
 [build-dependencies]
 cmake = "0.1"
 cc = "1"
+sha2 = "0.10"
