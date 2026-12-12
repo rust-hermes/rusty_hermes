@@ -217,6 +217,11 @@ struct HermesRt {
   std::shared_ptr<HeapFragmentTracker> heap_tracker;
   bool heap_sampling = false;
 
+  // The engine's own `Object.keys`, captured when the runtime is created and
+  // before any user code runs, so reassigning or deleting the global later
+  // cannot change what hermes__Object__GetOwnKeys does.
+  std::unique_ptr<jsi::Function> object_keys;
+
   bool hasPendingError() const {
     return pending_js_error != nullptr || pending_error_message != nullptr;
   }
@@ -762,6 +767,7 @@ HermesRt::~HermesRt() {
   clearError();
   delete last_exception;
   last_exception = nullptr;
+  object_keys.reset();
   // Destroy the runtime before the event loop control it points to. This is
   // also when the runtime data deleters run.
   deleting = true;
@@ -914,10 +920,15 @@ int hermes__GCTripwireContext__CreateSnapshotToFile(
 
 static HermesRt* finish_new_runtime(
     std::unique_ptr<facebook::hermes::HermesRuntime> runtime) {
-  auto hrt = new HermesRt();
+  std::unique_ptr<HermesRt> hrt(new HermesRt());
   hrt->runtime = std::move(runtime);
   hrt->interrupt->runtime = hrt->runtime.get();
-  return hrt;
+  jsi::Runtime& r = *hrt->runtime;
+  hrt->object_keys = std::make_unique<jsi::Function>(
+      r.global()
+          .getPropertyAsObject(r, "Object")
+          .getPropertyAsFunction(r, "keys"));
+  return hrt.release();
 }
 
 HermesRt* hermes__Runtime__New(void) {
@@ -1568,6 +1579,15 @@ void* hermes__Object__GetPropertyNames(HermesRt* hrt, const void* obj) {
   Borrowed<jsi::Object> o(obj);
   jsi::Array names = o.get().getPropertyNames(rt(hrt));
   return steal_pointer(std::move(names));
+  HERMES_CATCH_PTR(hrt)
+}
+
+void* hermes__Object__GetOwnKeys(HermesRt* hrt, const void* obj) {
+  HERMES_TRY
+  Borrowed<jsi::Object> o(obj);
+  jsi::Runtime& r = rt(hrt);
+  jsi::Value names = hrt->object_keys->call(r, jsi::Value(r, o.get()));
+  return steal_pointer(std::move(names).getObject(r).getArray(r));
   HERMES_CATCH_PTR(hrt)
 }
 

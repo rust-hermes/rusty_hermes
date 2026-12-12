@@ -1044,7 +1044,7 @@ impl Runtime {
 
     /// Create an error object of the given kind, like `new TypeError(message)`.
     pub fn create_error(&self, kind: JsErrorKind, message: &str) -> Result<Object<'_>> {
-        let msg = JsString::new(self, message);
+        let msg = JsString::new(self, message)?;
         let pv = unsafe { hermes__Runtime__CreateError(self.raw, kind.to_raw(), msg.pv) };
         Ok(Object {
             pv: handle_result(self, pv, "create_error")?,

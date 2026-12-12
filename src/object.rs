@@ -161,6 +161,9 @@ unsafe extern "C" fn typed_state_finalizer(data: *mut c_void) {
 
 impl<'rt> Object<'rt> {
     /// Create a new empty JS object.
+    ///
+    /// # Panics
+    /// Only if the engine cannot allocate the object.
     pub fn new(rt: &'rt Runtime) -> Self {
         let pv = unsafe { hermes__Object__New(rt.raw) };
         Object {
@@ -315,11 +318,30 @@ impl<'rt> Object<'rt> {
         Ok(())
     }
 
-    /// Get all enumerable property names as an [`Array`].
+    /// Get all enumerable string-keyed property names as an [`Array`],
+    /// including those inherited from the prototype chain (the names a
+    /// `for...in` loop visits).
+    ///
+    /// Use [`keys`](Self::keys) for the object's own properties only.
     pub fn property_names(&self) -> Result<Array<'rt>> {
         let pv = unsafe { hermes__Object__GetPropertyNames(self.rt.raw, self.pv) };
         Ok(Array {
             pv: handle_result(self.rt, pv, "property_names")?,
+            rt: self.rt,
+        })
+    }
+
+    /// Get the object's own enumerable string-keyed property names as an
+    /// [`Array`] of strings, like `Object.keys`.
+    ///
+    /// Unlike [`property_names`](Self::property_names), inherited properties
+    /// are not included. The engine's original `Object.keys` is used, so
+    /// replacing the global from JavaScript does not affect this method. A
+    /// `Proxy` still runs its `ownKeys` and `getOwnPropertyDescriptor` traps.
+    pub fn keys(&self) -> Result<Array<'rt>> {
+        let pv = unsafe { hermes__Object__GetOwnKeys(self.rt.raw, self.pv) };
+        Ok(Array {
+            pv: handle_result(self.rt, pv, "keys")?,
             rt: self.rt,
         })
     }
