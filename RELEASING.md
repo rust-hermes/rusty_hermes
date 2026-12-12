@@ -8,17 +8,14 @@ and their checksums be committed, before the crate is published.
 1. **Bump the version** of `libhermes-sys` in `libhermes-sys/Cargo.toml`, and
    the `libhermes-sys` dependency in the root `Cargo.toml`. Merge to `main`.
 
-2. **Tag and push** that commit:
-
-   ```bash
-   git tag libhermes-sys-v0.5.0 && git push origin libhermes-sys-v0.5.0
-   ```
-
-   The [Prebuilt engines](.github/workflows/prebuilt.yml) workflow builds an
-   engine for every target and feature set, runs the test suite against each
-   packed engine and once more through the download path, and publishes them
-   with a `SHA256SUMS` file as the release `libhermes-sys-v0.5.0`. It fails
-   if the tag does not match the crate version.
+2. **Build and publish the engines.** In the Actions tab, run the
+   [Prebuilt engines](.github/workflows/prebuilt.yml) workflow on `main` with
+   **publish** checked (or `gh workflow run prebuilt.yml --ref main -f publish=true`).
+   It builds an engine for every target and feature set, runs the test suite
+   against each packed engine and once more through the download path, then
+   tags the commit it ran on `libhermes-sys-v<version>` and publishes the
+   engines with a `SHA256SUMS` file as that release. It refuses to run from
+   another branch and fails if the release already exists.
 
 3. **Commit the checksums.** Replace the entries in
    `libhermes-sys/prebuilt.sha256` (keep the comment header) with the
@@ -37,6 +34,6 @@ and their checksums be committed, before the crate is published.
    `cargo publish` verifies the package by building it, which downloads and
    checks the engine for the host, so it fails if step 2 or 3 went wrong.
 
-To try the workflow without publishing anything, run it from the Actions tab
-(`workflow_dispatch`); it also runs on pull requests that change it, the
+To try the workflow without publishing anything, run it with **publish**
+unchecked; it also runs as a dry run on pull requests that change it, the
 packaging script or `libhermes-sys/build.rs`.

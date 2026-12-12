@@ -1,11 +1,15 @@
 name: Prebuilt engines
-# Builds the prebuilt Hermes engines that libhermes-sys downloads, tests each
-# one, and on a `libhermes-sys-v<version>` tag publishes them as that GitHub
-# release. Anything else is a dry run that publishes nothing. See RELEASING.md.
+# Builds the prebuilt Hermes engines that libhermes-sys downloads and tests
+# each one. Run by hand from `main` with `publish` checked, it also publishes
+# them as the GitHub release `libhermes-sys-v<version>`, tagging the commit it
+# ran on. Any other run is a dry run that publishes nothing. See RELEASING.md.
 on:
-  push:
-    tags: ["libhermes-sys-v*"]
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the engines as the release libhermes-sys-v<version>
+        type: boolean
+        default: false
   pull_request:
     paths:
       - .github/workflows/prebuilt.yml
@@ -13,7 +17,7 @@ on:
       - libhermes-sys/build.rs
 concurrency:
   group: prebuilt-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  cancel-in-progress: ${{ !inputs.publish }}
 permissions:
   contents: read
 env:
@@ -143,16 +147,16 @@ jobs:
           path: mirror/libhermes-sys-v${{ steps.version.outputs.version }}/SHA256SUMS
 
   release:
-    if: startsWith(github.ref, 'refs/tags/libhermes-sys-v')
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
     needs: check-download
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - name: Check the tag matches the crate version
+      - name: Check the run is on main
         run: |
-          if [[ "$GITHUB_REF_NAME" != "libhermes-sys-v${{ needs.check-download.outputs.version }}" ]]; then
-            echo "tag $GITHUB_REF_NAME does not match libhermes-sys ${{ needs.check-download.outputs.version }}" >&2
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "publish only from main, not $GITHUB_REF" >&2
             exit 1
           fi
       - uses: actions/download-artifact@v5
@@ -163,7 +167,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --latest=false \
+          # Creates the tag on the commit the engines were built from, and
+          # fails if this version's release already exists.
+          gh release create "libhermes-sys-v${{ needs.check-download.outputs.version }}" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
             --title "libhermes-sys ${{ needs.check-download.outputs.version }} prebuilt engines" \
             --notes "Prebuilt Hermes engines downloaded by libhermes-sys ${{ needs.check-download.outputs.version }}. Copy SHA256SUMS into libhermes-sys/prebuilt.sha256 before publishing the crate (see RELEASING.md)." \
             dist/*.tar.gz dist/SHA256SUMS
