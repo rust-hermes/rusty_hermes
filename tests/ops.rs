@@ -26,7 +26,7 @@ fn hermes_op_create_and_register_on() {
     let rt = Runtime::new().unwrap();
     let f = add::create(&rt).unwrap();
     assert!(f.is_host_function());
-    let ns = Object::new(&rt);
+    let ns = Object::new(&rt).unwrap();
     add::register_on(&ns).unwrap();
     rt.global().set("ns", ns).unwrap();
     assert_eq!(rt.eval("ns.add(2, 3)").unwrap().as_number(), Some(5.0));
@@ -439,4 +439,145 @@ fn hermes_op_attributes() {
     let rt = Runtime::new().unwrap();
     old::register(&rt).unwrap();
     assert_eq!(rt.eval("old(4)").unwrap().as_number(), Some(4.0));
+}
+
+// -- handle arguments, the runtime and `this` (#45) ----------------------------
+
+mod handle_ops {
+    use rusty_hermes::{
+        Error, Function, JsString, Object, Result, Runtime, This, Value, hermes_op,
+    };
+
+    /// Handle arguments tied to the runtime's lifetime.
+    #[hermes_op]
+    pub fn get_prop<'rt>(obj: Object<'rt>, key: String) -> Result<Value<'rt>> {
+        obj.get(key.as_str())
+    }
+
+    /// A `Function` argument, called back from the op.
+    #[hermes_op]
+    pub fn apply<'rt>(f: Function<'rt>, x: f64) -> Result<Value<'rt>> {
+        f.call(&[Value::from_number(f.runtime(), x)])
+    }
+
+    /// Any `Value`, with elided lifetimes.
+    #[hermes_op]
+    pub fn type_name(v: Value<'_>) -> String {
+        format!("{:?}", v.kind())
+    }
+
+    /// The runtime, anywhere in the parameter list.
+    #[hermes_op]
+    pub fn make_point<'rt>(x: f64, rt: &'rt Runtime, y: f64) -> Result<Object<'rt>> {
+        let point = Object::new(rt)?;
+        point.set("x", x)?;
+        point.set("y", y)?;
+        Ok(point)
+    }
+
+    /// `this` as an object; throws without an object receiver.
+    #[hermes_op]
+    pub fn sum_xy<'rt>(this: This<Object<'rt>>, scale: Option<f64>) -> Result<f64> {
+        let get = |k: &str| -> Result<f64> {
+            this.get(k)?
+                .as_number()
+                .ok_or_else(|| Error::js_named("TypeError", format!("{k} is not a number")))
+        };
+        Ok((get("x")? + get("y")?) * scale.unwrap_or(1.0))
+    }
+
+    /// `this` as any value, together with the runtime.
+    #[hermes_op]
+    pub fn describe_this<'rt>(rt: &'rt Runtime, this: This<Value<'rt>>) -> Result<JsString<'rt>> {
+        JsString::new(rt, &format!("{:?}", this.kind()))
+    }
+
+    thread_local! {
+        static OTHER: &'static Runtime = Box::leak(Box::new(Runtime::new().unwrap()));
+    }
+
+    /// Returns an object of another runtime: the shared wrapper rejects it.
+    #[hermes_op]
+    pub fn foreign<'rt>(_rt: &'rt Runtime) -> Value<'rt> {
+        OTHER.with(|other| Object::new(other).unwrap().into())
+    }
+}
+
+#[test]
+fn hermes_op_handle_arguments() {
+    use handle_ops::{apply, get_prop, type_name};
+    let rt = Runtime::new().unwrap();
+    get_prop::register(&rt).unwrap();
+    apply::register(&rt).unwrap();
+    type_name::register(&rt).unwrap();
+    assert_eq!(
+        rt.eval("get_prop({ a: 41 }, 'a') + 1").unwrap().as_number(),
+        Some(42.0)
+    );
+    assert_eq!(
+        rt.eval("apply(x => x * 2, 21)").unwrap().as_number(),
+        Some(42.0)
+    );
+    let s = rt.eval("type_name(null) + ',' + type_name({})").unwrap();
+    assert_eq!(s.to_rust_string().unwrap(), "Null,Object");
+    // A wrong handle type is a TypeError, as for any other argument.
+    let caught = rt
+        .eval("try { get_prop(1, 'a'); 'no error' } catch (e) { e instanceof TypeError }")
+        .unwrap();
+    assert_eq!(caught.as_bool(), Some(true));
+}
+
+#[test]
+fn hermes_op_runtime_and_this() {
+    use handle_ops::{describe_this, make_point, sum_xy};
+    let rt = Runtime::new().unwrap();
+    make_point::register(&rt).unwrap();
+    sum_xy::register(&rt).unwrap();
+    describe_this::register(&rt).unwrap();
+
+    // `&Runtime` and `This<T>` take no JavaScript argument position.
+    let lengths = rt
+        .eval("[make_point.length, sum_xy.length, describe_this.length].join()")
+        .unwrap();
+    assert_eq!(lengths.to_rust_string().unwrap(), "2,1,0");
+
+    let v = rt
+        .eval("const p = make_point(1, 2); p.x * 10 + p.y")
+        .unwrap();
+    assert_eq!(v.as_number(), Some(12.0));
+    assert_eq!(
+        rt.eval("sum_xy.call({ x: 3, y: 4 }, 2)")
+            .unwrap()
+            .as_number(),
+        Some(14.0)
+    );
+    assert_eq!(
+        rt.eval("({ x: 1, y: 1, sum_xy }).sum_xy()")
+            .unwrap()
+            .as_number(),
+        Some(2.0)
+    );
+    let caught = rt
+        .eval("try { sum_xy(); 'no error' } catch (e) { e instanceof TypeError }")
+        .unwrap();
+    assert_eq!(caught.as_bool(), Some(true));
+    let s = rt.eval("describe_this.call({})").unwrap();
+    assert_eq!(s.to_rust_string().unwrap(), "Object");
+
+    // `call` keeps the Rust signature.
+    let p = make_point::call(5.0, &rt, 6.0).unwrap();
+    assert_eq!(p.get("y").unwrap().as_number(), Some(6.0));
+}
+
+#[test]
+fn hermes_op_returning_a_foreign_value_throws() {
+    let rt = Runtime::new().unwrap();
+    handle_ops::foreign::register(&rt).unwrap();
+    let message = rt
+        .eval("try { foreign(); 'no error' } catch (e) { String(e.message) }")
+        .unwrap()
+        .to_rust_string()
+        .unwrap();
+    assert!(message.contains("different runtime"), "{message}");
+    assert_eq!(rt.eval("1 + 1").unwrap().as_number(), Some(2.0));
 }

@@ -55,7 +55,7 @@ fn expand_struct(fields: &Fields) -> TokenStream {
                 })
                 .collect();
             quote! {
-                let obj = ::rusty_hermes::Object::new(rt);
+                let obj = ::rusty_hermes::Object::new(rt)?;
                 #(#field_sets)*
                 Ok(obj.into())
             }
@@ -131,9 +131,9 @@ fn expand_enum(data: &syn::DataEnum) -> TokenStream {
                         .collect();
                     quote! {
                         Self::#vname { #(#field_idents: #bindings),* } => {
-                            let inner = ::rusty_hermes::Object::new(rt);
+                            let inner = ::rusty_hermes::Object::new(rt)?;
                             #(#field_sets)*
-                            let outer = ::rusty_hermes::Object::new(rt);
+                            let outer = ::rusty_hermes::Object::new(rt)?;
                             outer.set(#vname_str, inner)?;
                             Ok(outer.into())
                         }
@@ -145,7 +145,7 @@ fn expand_enum(data: &syn::DataEnum) -> TokenStream {
                         quote! {
                             Self::#vname(v) => {
                                 let payload = ::rusty_hermes::IntoJs::into_js(v, rt)?;
-                                let outer = ::rusty_hermes::Object::new(rt);
+                                let outer = ::rusty_hermes::Object::new(rt)?;
                                 outer.set(#vname_str, payload)?;
                                 Ok(outer.into())
                             }
@@ -171,7 +171,7 @@ fn expand_enum(data: &syn::DataEnum) -> TokenStream {
                             Self::#vname(#(#field_names),*) => {
                                 let arr = ::rusty_hermes::Array::new(rt, #len)?;
                                 #(#sets)*
-                                let outer = ::rusty_hermes::Object::new(rt);
+                                let outer = ::rusty_hermes::Object::new(rt)?;
                                 outer.set(#vname_str, arr)?;
                                 Ok(outer.into())
                             }

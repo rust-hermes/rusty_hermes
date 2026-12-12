@@ -1,5 +1,5 @@
-error: #[hermes_op] functions cannot be generic
- --> tests/ui/op_generic.rs:4:9
+error: #[hermes_op] functions cannot be generic over types or constants (one lifetime parameter is allowed)
+ --> tests/ui/op_generic.rs:4:10
   |
 4 | fn ident<T>(a: f64) -> f64 {
-  |         ^^^
+  |          ^
