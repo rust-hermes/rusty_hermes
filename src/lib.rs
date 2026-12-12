@@ -47,6 +47,7 @@ mod array;
 mod array_buffer;
 mod bigint;
 mod callback;
+mod code_coverage;
 mod convert;
 mod deferred;
 mod error;
@@ -70,6 +71,7 @@ mod weak_object;
 pub use array::Array;
 pub use array_buffer::{ArrayBuffer, MutableBuffer};
 pub use bigint::BigInt;
+pub use code_coverage::ExecutedFunction;
 pub use convert::{FromJs, IntoJs};
 pub use error::{Error, JsErrorKind, Result};
 pub use event_loop::{EventLoopControl, Task};
@@ -1351,6 +1353,48 @@ impl Runtime {
     /// Disable the code coverage profiler.
     pub fn disable_code_coverage_profiler() {
         unsafe { hermes__DisableCodeCoverageProfiler() }
+    }
+
+    /// The functions each live runtime has run while the code coverage
+    /// profiler was enabled, keyed by the runtime's GC name
+    /// ([`RuntimeConfigBuilder::gc_name`]).
+    ///
+    /// Each runtime lists every function it has run since it was created,
+    /// in no particular order. Hermes's internal JavaScript (such as
+    /// `Extensions.js`) is included, while this crate's own helper script
+    /// is left out. Disabling the profiler stops the recording but keeps
+    /// what was recorded; a runtime's record ends with the runtime.
+    ///
+    /// Runtimes that share a GC name share a key, and the engine then
+    /// reports only one of them. Every runtime without a `gc_name` is named
+    /// `""`. Give each runtime a distinct `gc_name` to tell them apart.
+    ///
+    /// ```
+    /// use rusty_hermes::{Runtime, RuntimeConfig};
+    ///
+    /// Runtime::enable_code_coverage_profiler();
+    /// let rt = Runtime::with_config(RuntimeConfig::builder().gc_name("docs").build())?;
+    /// rt.eval_with_url("function f() {} f();", "main.js")?;
+    /// Runtime::disable_code_coverage_profiler();
+    ///
+    /// let executed = Runtime::executed_functions()?;
+    /// assert!(executed["docs"].iter().any(|f| f.source == "main.js"));
+    /// # Ok::<(), rusty_hermes::Error>(())
+    /// ```
+    pub fn executed_functions() -> Result<HashMap<String, Vec<ExecutedFunction>>> {
+        let mut len = 0usize;
+        let ptr = unsafe { hermes__GetExecutedFunctionsAlloc(&mut len) };
+        if ptr.is_null() {
+            return Err(Error::RuntimeError(
+                "failed to read the code coverage results".into(),
+            ));
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) };
+        let executed = code_coverage::decode(bytes);
+        unsafe { hermes__Free(ptr.cast()) };
+        executed.ok_or_else(|| {
+            Error::RuntimeError("malformed code coverage results from the engine".into())
+        })
     }
 
     /// Create a temporary non-owning reference to the runtime from a raw pointer.

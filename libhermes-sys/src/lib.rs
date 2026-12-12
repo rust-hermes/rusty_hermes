@@ -1006,6 +1006,10 @@ unsafe extern "C" {
     pub fn hermes__IsCodeCoverageProfilerEnabled() -> bool;
     pub fn hermes__EnableCodeCoverageProfiler();
     pub fn hermes__DisableCodeCoverageProfiler();
+    /// Returns what the code coverage profiler recorded, for every live
+    /// runtime, as an allocated buffer (free with `hermes__Free`), or null on
+    /// failure. See `binding.hpp` for the encoding.
+    pub fn hermes__GetExecutedFunctionsAlloc(out_len: *mut usize) -> *mut c_char;
 
     // Per-runtime profiling
     pub fn hermes__Runtime__RegisterForProfiling(rt: *mut HermesRt);
