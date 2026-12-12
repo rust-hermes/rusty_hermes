@@ -469,7 +469,7 @@ mod handle_ops {
     /// The runtime, anywhere in the parameter list.
     #[hermes_op]
     pub fn make_point<'rt>(x: f64, rt: &'rt Runtime, y: f64) -> Result<Object<'rt>> {
-        let point = Object::new(rt);
+        let point = Object::new(rt)?;
         point.set("x", x)?;
         point.set("y", y)?;
         Ok(point)
@@ -499,7 +499,7 @@ mod handle_ops {
     /// Returns an object of another runtime: the shared wrapper rejects it.
     #[hermes_op]
     pub fn foreign<'rt>(_rt: &'rt Runtime) -> Value<'rt> {
-        OTHER.with(|other| Object::new(other).into())
+        OTHER.with(|other| Object::new(other).unwrap().into())
     }
 }
 
