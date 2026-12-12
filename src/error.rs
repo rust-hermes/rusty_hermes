@@ -384,7 +384,7 @@ mod tests {
         assert!(!unsafe { hermes__Runtime__HasPendingError(raw) });
         // The next unrelated operation is not blamed for it.
         assert_eq!(rt.eval("1").unwrap().as_number(), Some(1.0));
-        assert_eq!(clear_pending(raw, false), false);
+        assert!(!clear_pending(raw, false));
     }
 
     #[test]
