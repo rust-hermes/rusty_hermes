@@ -182,9 +182,7 @@ impl<'rt> Object<'rt> {
         let ok = self.with_key(key, |k| unsafe {
             hermes__Object__SetProperty__String(self.rt.raw, self.pv, k, &v.raw)
         })?;
-        if !ok {
-            check_error(self.rt.raw)?;
-        }
+        crate::error::check_ok(self.rt.raw, ok, "set")?;
         Ok(())
     }
 
@@ -194,9 +192,7 @@ impl<'rt> Object<'rt> {
         let ok = self.with_key(key, |k| unsafe {
             hermes__Object__HasProperty__String(self.rt.raw, self.pv, k, &mut out)
         })?;
-        if !ok {
-            check_error(self.rt.raw)?;
-        }
+        crate::error::check_ok(self.rt.raw, ok, "has")?;
         Ok(out)
     }
 
@@ -205,9 +201,7 @@ impl<'rt> Object<'rt> {
         let ok = self.with_key(key, |k| unsafe {
             hermes__Object__DeleteProperty__String(self.rt.raw, self.pv, k)
         })?;
-        if !ok {
-            check_error(self.rt.raw)?;
-        }
+        crate::error::check_ok(self.rt.raw, ok, "delete")?;
         Ok(())
     }
 
@@ -228,9 +222,7 @@ impl<'rt> Object<'rt> {
         let ok = unsafe {
             hermes__Object__SetProperty__PropNameID(self.rt.raw, self.pv, key.pv, &v.raw)
         };
-        if !ok {
-            check_error(self.rt.raw)?;
-        }
+        crate::error::check_ok(self.rt.raw, ok, "set_with_propname")?;
         Ok(())
     }
 
@@ -241,9 +233,7 @@ impl<'rt> Object<'rt> {
         let ok = unsafe {
             hermes__Object__HasProperty__PropNameID(self.rt.raw, self.pv, key.pv, &mut out)
         };
-        if !ok {
-            check_error(self.rt.raw)?;
-        }
+        crate::error::check_ok(self.rt.raw, ok, "has_with_propname")?;
         Ok(out)
     }
 
@@ -252,9 +242,7 @@ impl<'rt> Object<'rt> {
         same_runtime(self.rt, key.rt)?;
         let ok =
             unsafe { hermes__Object__DeleteProperty__PropNameID(self.rt.raw, self.pv, key.pv) };
-        if !ok {
-            check_error(self.rt.raw)?;
-        }
+        crate::error::check_ok(self.rt.raw, ok, "delete_with_propname")?;
         Ok(())
     }
 
@@ -274,9 +262,7 @@ impl<'rt> Object<'rt> {
         let v = into_js_checked(self.rt, val)?;
         let ok =
             unsafe { hermes__Object__SetProperty__Value(self.rt.raw, self.pv, &key.raw, &v.raw) };
-        if !ok {
-            check_error(self.rt.raw)?;
-        }
+        crate::error::check_ok(self.rt.raw, ok, "set_with_value")?;
         Ok(())
     }
 
@@ -286,9 +272,7 @@ impl<'rt> Object<'rt> {
         let mut out = false;
         let ok =
             unsafe { hermes__Object__HasProperty__Value(self.rt.raw, self.pv, &key.raw, &mut out) };
-        if !ok {
-            check_error(self.rt.raw)?;
-        }
+        crate::error::check_ok(self.rt.raw, ok, "has_with_value")?;
         Ok(out)
     }
 
@@ -296,9 +280,7 @@ impl<'rt> Object<'rt> {
     pub fn delete_with_value(&self, key: &Value<'rt>) -> Result<()> {
         same_runtime(self.rt, key.rt)?;
         let ok = unsafe { hermes__Object__DeleteProperty__Value(self.rt.raw, self.pv, &key.raw) };
-        if !ok {
-            check_error(self.rt.raw)?;
-        }
+        crate::error::check_ok(self.rt.raw, ok, "delete_with_value")?;
         Ok(())
     }
 
@@ -314,37 +296,51 @@ impl<'rt> Object<'rt> {
     // -- type checks -----------------------------------------------------------
 
     pub fn is_array(&self) -> bool {
-        unsafe { hermes__Object__IsArray(self.rt.raw, self.pv) }
+        crate::error::clear_pending(self.rt.raw, unsafe {
+            hermes__Object__IsArray(self.rt.raw, self.pv)
+        })
     }
 
     pub fn is_function(&self) -> bool {
-        unsafe { hermes__Object__IsFunction(self.rt.raw, self.pv) }
+        crate::error::clear_pending(self.rt.raw, unsafe {
+            hermes__Object__IsFunction(self.rt.raw, self.pv)
+        })
     }
 
     pub fn is_array_buffer(&self) -> bool {
-        unsafe { hermes__Object__IsArrayBuffer(self.rt.raw, self.pv) }
+        crate::error::clear_pending(self.rt.raw, unsafe {
+            hermes__Object__IsArrayBuffer(self.rt.raw, self.pv)
+        })
     }
 
     /// Check whether this object is a TypedArray (`Uint8Array`, `Int32Array`,
     /// `Float64Array`, ...).
     pub fn is_typed_array(&self) -> bool {
-        unsafe { hermes__Object__IsTypedArray(self.rt.raw, self.pv) }
+        crate::error::clear_pending(self.rt.raw, unsafe {
+            hermes__Object__IsTypedArray(self.rt.raw, self.pv)
+        })
     }
 
     pub fn is_uint8_array(&self) -> bool {
-        unsafe { hermes__Object__IsUint8Array(self.rt.raw, self.pv) }
+        crate::error::clear_pending(self.rt.raw, unsafe {
+            hermes__Object__IsUint8Array(self.rt.raw, self.pv)
+        })
     }
 
     /// Check if this object is a HostObject.
     pub fn is_host_object(&self) -> bool {
-        unsafe { hermes__Object__IsHostObject(self.rt.raw, self.pv) }
+        crate::error::clear_pending(self.rt.raw, unsafe {
+            hermes__Object__IsHostObject(self.rt.raw, self.pv)
+        })
     }
 
     /// JS `===` on object identity. Objects from different runtimes are never
     /// equal.
     pub fn strict_equals(&self, other: &Object<'rt>) -> bool {
         std::ptr::eq(self.rt.raw, other.rt.raw)
-            && unsafe { hermes__Object__StrictEquals(self.rt.raw, self.pv, other.pv) }
+            && crate::error::clear_pending(self.rt.raw, unsafe {
+                hermes__Object__StrictEquals(self.rt.raw, self.pv, other.pv)
+            })
     }
 
     /// JS `obj instanceof func`. Fails if `func` is not callable.
@@ -352,18 +348,14 @@ impl<'rt> Object<'rt> {
         same_runtime(self.rt, func.rt)?;
         let mut out = false;
         let ok = unsafe { hermes__Object__InstanceOf(self.rt.raw, self.pv, func.pv, &mut out) };
-        if !ok {
-            check_error(self.rt.raw)?;
-        }
+        crate::error::check_ok(self.rt.raw, ok, "instance_of")?;
         Ok(out)
     }
 
     /// Hint to the GC about external memory associated with this object.
     pub fn set_external_memory_pressure(&self, amount: usize) -> Result<()> {
         let ok = unsafe { hermes__Object__SetExternalMemoryPressure(self.rt.raw, self.pv, amount) };
-        if !ok {
-            check_error(self.rt.raw)?;
-        }
+        crate::error::check_ok(self.rt.raw, ok, "set_external_memory_pressure")?;
         Ok(())
     }
 
@@ -371,7 +363,9 @@ impl<'rt> Object<'rt> {
 
     /// Check if this object has attached native state.
     pub fn has_native_state(&self) -> bool {
-        unsafe { hermes__Object__HasNativeState(self.rt.raw, self.pv) }
+        crate::error::clear_pending(self.rt.raw, unsafe {
+            hermes__Object__HasNativeState(self.rt.raw, self.pv)
+        })
     }
 
     /// Attach a Rust value to this object. It is dropped when the object is
@@ -393,18 +387,16 @@ impl<'rt> Object<'rt> {
                 typed_state_finalizer,
             )
         };
-        if !ok {
-            check_error(self.rt.raw)?;
-        }
+        crate::error::check_ok(self.rt.raw, ok, "set_native_state")?;
         Ok(())
     }
 
     /// Get the Rust value attached with [`set_native_state`](Self::set_native_state),
     /// if it exists and has type `T`.
     pub fn native_state<T: 'static>(&self) -> Option<Rc<T>> {
-        let data = unsafe {
+        let data = crate::error::clear_pending(self.rt.raw, unsafe {
             hermes__Object__GetNativeStateIf(self.rt.raw, self.pv, typed_state_finalizer)
-        };
+        });
         if data.is_null() {
             return None;
         }
@@ -424,15 +416,15 @@ impl<'rt> Object<'rt> {
         finalizer: HermesNativeStateFinalizer,
     ) -> Result<()> {
         let ok = unsafe { hermes__Object__SetNativeState(self.rt.raw, self.pv, data, finalizer) };
-        if !ok {
-            check_error(self.rt.raw)?;
-        }
+        crate::error::check_ok(self.rt.raw, ok, "set_native_state_raw")?;
         Ok(())
     }
 
     /// Get the raw native state pointer, or `None` if there is none.
     pub fn native_state_raw(&self) -> Option<NonNull<c_void>> {
-        NonNull::new(unsafe { hermes__Object__GetNativeState(self.rt.raw, self.pv) })
+        NonNull::new(crate::error::clear_pending(self.rt.raw, unsafe {
+            hermes__Object__GetNativeState(self.rt.raw, self.pv)
+        }))
     }
 
     // -- host objects ----------------------------------------------------------
@@ -466,8 +458,9 @@ impl<'rt> Object<'rt> {
     /// Borrow the [`HostObject`] behind this object, if it was created with
     /// [`from_host_object`](Self::from_host_object) and has type `T`.
     pub fn host_object<T: HostObject>(&self) -> Option<&T> {
-        let data =
-            unsafe { hermes__Object__GetHostObjectIf(self.rt.raw, self.pv, host_get_trampoline) };
+        let data = crate::error::clear_pending(self.rt.raw, unsafe {
+            hermes__Object__GetHostObjectIf(self.rt.raw, self.pv, host_get_trampoline)
+        });
         if data.is_null() {
             return None;
         }
@@ -510,7 +503,9 @@ impl<'rt> Object<'rt> {
     /// [`create_host_object`](Self::create_host_object), or `None` if this is
     /// not such an object.
     pub fn host_object_data(&self) -> Option<NonNull<c_void>> {
-        NonNull::new(unsafe { hermes__Object__GetHostObject(self.rt.raw, self.pv) })
+        NonNull::new(crate::error::clear_pending(self.rt.raw, unsafe {
+            hermes__Object__GetHostObject(self.rt.raw, self.pv)
+        }))
     }
 
     // -- prototype operations --------------------------------------------------
@@ -529,9 +524,7 @@ impl<'rt> Object<'rt> {
     pub fn set_prototype(&self, prototype: &Value<'rt>) -> Result<()> {
         same_runtime(self.rt, prototype.rt)?;
         let ok = unsafe { hermes__Object__SetPrototype(self.rt.raw, self.pv, &prototype.raw) };
-        if !ok {
-            check_error(self.rt.raw)?;
-        }
+        crate::error::check_ok(self.rt.raw, ok, "set_prototype")?;
         Ok(())
     }
 
@@ -546,7 +539,9 @@ impl<'rt> Object<'rt> {
 
     /// Get the unique ID for this object (Hermes-specific).
     pub fn unique_id(&self) -> u64 {
-        unsafe { hermes__Object__GetUniqueID(self.rt.raw, self.pv) }
+        crate::error::clear_pending(self.rt.raw, unsafe {
+            hermes__Object__GetUniqueID(self.rt.raw, self.pv)
+        })
     }
 }
 

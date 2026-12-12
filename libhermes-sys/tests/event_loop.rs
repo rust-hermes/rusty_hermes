@@ -12,7 +12,7 @@ unsafe extern "C" fn run_inside_schedule(task: *mut HermesTask, user_data: *mut 
         let ok = hermes__Task__Run(state.rt, task);
         if !ok {
             // Drain the pending error the rejection left behind.
-            let msg = hermes__Runtime__GetAndClearErrorMessage(state.rt);
+            let msg = hermes__Runtime__GetAndClearErrorMessage(state.rt, std::ptr::null_mut());
             assert!(!msg.is_null());
             hermes__Free(msg.cast());
         }

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use libhermes_sys::*;
 
-use crate::error::{Error, Result, check_error, discard_pending_error};
+use crate::error::{Error, Result, discard_pending_error};
 use crate::{Runtime, string};
 
 /// What to include in a heap snapshot (`jsi::Instrumentation::HeapSnapshotOptions`).
@@ -124,9 +124,7 @@ fn write_with<W: io::Write>(
         unsafe { discard_pending_error(rt.raw) };
         return Err(write_error(e));
     }
-    if !ok {
-        check_error(rt.raw)?;
-    }
+    crate::error::check_ok(rt.raw, ok, "writing instrumentation output")?;
     sink.writer.flush().map_err(write_error)
 }
 
@@ -226,9 +224,7 @@ impl Runtime {
                 options.capture_numeric_value,
             )
         };
-        if !ok {
-            check_error(self.raw)?;
-        }
+        crate::error::check_ok(self.raw, ok, "create_heap_snapshot_with_options")?;
         Ok(())
     }
 
@@ -269,9 +265,7 @@ impl Runtime {
     /// Requires the `memory-instrumentation` feature; fails without it.
     pub fn start_heap_sampling(&self, sampling_interval: usize) -> Result<()> {
         let ok = unsafe { hermes__Runtime__StartHeapSampling(self.raw, sampling_interval) };
-        if !ok {
-            check_error(self.raw)?;
-        }
+        crate::error::check_ok(self.raw, ok, "start_heap_sampling")?;
         Ok(())
     }
 
@@ -339,9 +333,7 @@ impl Runtime {
                 Some(heap_fragment_finalizer),
             )
         };
-        if !ok {
-            check_error(self.raw)?;
-        }
+        crate::error::check_ok(self.raw, ok, "start_tracking_heap_object_stack_traces")?;
         Ok(())
     }
 
@@ -352,9 +344,7 @@ impl Runtime {
     /// point; tracking is stopped in the latter case too.
     pub fn stop_tracking_heap_object_stack_traces(&self) -> Result<()> {
         let ok = unsafe { hermes__Runtime__StopTrackingHeapObjectStackTraces(self.raw) };
-        if !ok {
-            check_error(self.raw)?;
-        }
+        crate::error::check_ok(self.raw, ok, "stop_tracking_heap_object_stack_traces")?;
         Ok(())
     }
 
@@ -384,9 +374,7 @@ impl Runtime {
                 path.len(),
             )
         };
-        if !ok {
-            check_error(self.raw)?;
-        }
+        crate::error::check_ok(self.raw, ok, "write_basic_block_profile_trace_to_file")?;
         Ok(())
     }
 
@@ -410,9 +398,7 @@ impl Runtime {
         let ok = unsafe {
             hermes__Runtime__DumpProfilerSymbolsToFile(self.raw, path.as_ptr().cast(), path.len())
         };
-        if !ok {
-            check_error(self.raw)?;
-        }
+        crate::error::check_ok(self.raw, ok, "dump_profiler_symbols_to_file")?;
         Ok(())
     }
 }

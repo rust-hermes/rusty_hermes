@@ -174,16 +174,40 @@ pub mod __private {
 
 /// Record `err` as the pending exception on `rt` (as a JS error object of the
 /// matching class when possible, otherwise as a message). A stack carried by
-/// an [`Error::JsException`] becomes the error object's `stack` property.
+/// an [`Error::JsException`] becomes the error object's `stack` property, and
+/// a name that is not a built-in class becomes its `name` property.
+///
+/// A `JsException` that `check_error` reported for the runtime's current last
+/// exception is rethrown as that very value, so JavaScript sees the object
+/// (or primitive) it threw, with its identity, class and properties.
 pub(crate) fn throw_error_raw(rt: *mut HermesRt, err: &Error) {
-    let (kind, message) = err.js_class_and_message();
     let rt_ref = unsafe { Runtime::borrow_raw(rt) };
+    if matches!(err, Error::JsException { .. })
+        && error::is_last_thrown(rt, err)
+        && let Some(original) = rt_ref.last_exception()
+    {
+        let mut raw = original.into_raw();
+        unsafe { hermes__Runtime__SetPendingErrorValue(rt, &mut raw) };
+        return;
+    }
+
+    let (kind, message) = err.js_class_and_message();
     let created = match err {
         Error::JsException {
             stack: Some(stack), ..
         } => rt_ref.create_error_with_stack(kind, &message, stack),
         _ => rt_ref.create_error(kind, &message),
     };
+    let created = created.and_then(|obj| {
+        if let Error::JsException {
+            name: Some(name), ..
+        } = err
+            && JsErrorKind::from_name(name).is_none()
+        {
+            obj.set("name", name.as_str())?;
+        }
+        Ok(obj)
+    });
     match created {
         Ok(obj) => {
             let mut raw = Value::from(obj).into_raw();
@@ -931,7 +955,9 @@ impl Runtime {
 
     /// Check if this runtime supports debugging/inspection.
     pub fn is_inspectable(&self) -> bool {
-        unsafe { hermes__Runtime__IsInspectable(self.raw) }
+        crate::error::clear_pending(self.raw, unsafe {
+            hermes__Runtime__IsInspectable(self.raw)
+        })
     }
 
     /// Set an execution time limit. After `timeout_ms` milliseconds,
@@ -964,9 +990,7 @@ impl Runtime {
     pub fn queue_microtask(&self, func: &Function<'_>) -> Result<()> {
         same_runtime(self, func.rt)?;
         let ok = unsafe { hermes__Runtime__QueueMicrotask(self.raw, func.pv) };
-        if !ok {
-            check_error(self.raw)?;
-        }
+        crate::error::check_ok(self.raw, ok, "queue_microtask")?;
         Ok(())
     }
 
@@ -1029,9 +1053,7 @@ impl Runtime {
         let ok = unsafe {
             hermes__Runtime__LoadSegment(self.raw, data.as_ptr(), data.len(), &context.raw)
         };
-        if !ok {
-            check_error(self.raw)?;
-        }
+        crate::error::check_ok(self.raw, ok, "load_segment")?;
         Ok(())
     }
 
@@ -1098,9 +1120,7 @@ impl Runtime {
         };
         // Drop what the collector's thread could not drop itself.
         deferred::drain(self.raw);
-        if !ok {
-            check_error(self.raw)?;
-        }
+        crate::error::check_ok(self.raw, ok, "collect_garbage")?;
         Ok(())
     }
 
@@ -1126,9 +1146,7 @@ impl Runtime {
                 &mut map as *mut HashMap<String, i64> as *mut c_void,
             )
         };
-        if !ok {
-            check_error(self.raw)?;
-        }
+        crate::error::check_ok(self.raw, ok, "heap_info")?;
         Ok(map)
     }
 
@@ -1329,6 +1347,7 @@ impl Drop for Runtime {
         unsafe { hermes__Runtime__Delete(self.raw) }
         // Every finalizer has run; drop what was left for this thread.
         deferred::retire(self.raw);
+        error::forget_runtime(self.raw);
     }
 }
 

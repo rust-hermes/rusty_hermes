@@ -27,9 +27,11 @@ impl<'rt> Array<'rt> {
     /// Number of elements (JS `arr.length`).
     pub fn len(&self) -> Result<usize> {
         let mut out = 0;
-        if !unsafe { hermes__Array__Size(self.rt.raw, self.pv, &mut out) } {
-            check_error(self.rt.raw)?;
-        }
+        crate::error::check_ok(
+            self.rt.raw,
+            unsafe { hermes__Array__Size(self.rt.raw, self.pv, &mut out) },
+            "len",
+        )?;
         Ok(out)
     }
 
@@ -48,9 +50,7 @@ impl<'rt> Array<'rt> {
     pub fn set(&self, index: usize, val: impl IntoJs<'rt>) -> Result<()> {
         let v = into_js_checked(self.rt, val)?;
         let ok = unsafe { hermes__Array__SetValueAtIndex(self.rt.raw, self.pv, index, &v.raw) };
-        if !ok {
-            check_error(self.rt.raw)?;
-        }
+        crate::error::check_ok(self.rt.raw, ok, "set")?;
         Ok(())
     }
 
@@ -59,10 +59,11 @@ impl<'rt> Array<'rt> {
     pub fn push(&self, vals: &[Value<'rt>]) -> Result<usize> {
         let raw = raw_args(self.rt, vals)?;
         let mut len = 0;
-        if !unsafe { hermes__Array__Push(self.rt.raw, self.pv, raw.as_ptr(), raw.len(), &mut len) }
-        {
-            check_error(self.rt.raw)?;
-        }
+        crate::error::check_ok(
+            self.rt.raw,
+            unsafe { hermes__Array__Push(self.rt.raw, self.pv, raw.as_ptr(), raw.len(), &mut len) },
+            "push",
+        )?;
         Ok(len)
     }
 

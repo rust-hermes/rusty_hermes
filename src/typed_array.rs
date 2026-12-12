@@ -3,7 +3,7 @@ use std::ops::Deref;
 
 use libhermes_sys::*;
 
-use crate::error::{Error, Result, check_error};
+use crate::error::{Error, Result};
 use crate::value::{Value, impl_handle};
 use crate::{ArrayBuffer, Runtime, handle_result, same_runtime};
 
@@ -14,9 +14,7 @@ fn size_prop(
     f: unsafe extern "C" fn(*mut HermesRt, *const c_void, *mut usize) -> bool,
 ) -> Result<usize> {
     let mut out = 0;
-    if !unsafe { f(rt.raw, pv, &mut out) } {
-        check_error(rt.raw)?;
-    }
+    crate::error::check_ok(rt.raw, unsafe { f(rt.raw, pv, &mut out) }, "size_prop")?;
     Ok(out)
 }
 
@@ -54,7 +52,9 @@ impl<'rt> TypedArray<'rt> {
 
     /// Check whether this TypedArray is a `Uint8Array`.
     pub fn is_uint8_array(&self) -> bool {
-        unsafe { hermes__Object__IsUint8Array(self.rt.raw, self.pv) }
+        crate::error::clear_pending(self.rt.raw, unsafe {
+            hermes__Object__IsUint8Array(self.rt.raw, self.pv)
+        })
     }
 
     /// Copy the viewed bytes into a `Vec`.
