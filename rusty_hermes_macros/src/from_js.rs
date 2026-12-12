@@ -43,7 +43,7 @@ fn expand_struct(fields: &Fields) -> TokenStream {
                 })
                 .collect();
             quote! {
-                let obj = value.duplicate().into_object()?;
+                let obj = value.duplicate()?.into_object()?;
                 Ok(Self {
                     #(#field_inits)*
                 })
@@ -65,7 +65,7 @@ fn expand_struct(fields: &Fields) -> TokenStream {
                     })
                     .collect();
                 quote! {
-                    let arr = value.duplicate().into_array()?;
+                    let arr = value.duplicate()?.into_array()?;
                     Ok(Self(#(#field_inits)*))
                 }
             }
@@ -153,12 +153,10 @@ fn expand_enum(data: &syn::DataEnum) -> TokenStream {
     let string_branch = if has_unit {
         quote! {
             ::rusty_hermes::ValueKind::String => {
-                let s = value.duplicate().into_string()?.to_rust_string()?;
+                let s = value.duplicate()?.into_string()?.to_rust_string()?;
                 match s.as_str() {
                     #(#unit_arms)*
-                    other => Err(::rusty_hermes::Error::RuntimeError(
-                        format!("unknown variant: {}", other)
-                    )),
+                    other => Err(::rusty_hermes::Error::UnknownVariant(other.to_string())),
                 }
             }
         }
@@ -169,7 +167,7 @@ fn expand_enum(data: &syn::DataEnum) -> TokenStream {
     let object_branch = if has_object {
         quote! {
             ::rusty_hermes::ValueKind::Object => {
-                let obj = value.duplicate().into_object()?;
+                let obj = value.duplicate()?.into_object()?;
                 let names = obj.keys()?;
                 let count = names.len()?;
                 if count != 1 {
@@ -178,13 +176,11 @@ fn expand_enum(data: &syn::DataEnum) -> TokenStream {
                     ));
                 }
                 let name = names.get(0)?;
-                let payload = obj.get_with_value(&name)?;
+                let payload = obj.get(&name)?;
                 let variant_name = name.into_string()?.to_rust_string()?;
                 match variant_name.as_str() {
                     #(#object_arms)*
-                    other => Err(::rusty_hermes::Error::RuntimeError(
-                        format!("unknown variant: {}", other)
-                    )),
+                    other => Err(::rusty_hermes::Error::UnknownVariant(other.to_string())),
                 }
             }
         }

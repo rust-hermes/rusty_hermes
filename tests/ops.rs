@@ -26,7 +26,7 @@ fn hermes_op_create_and_register_on() {
     let rt = Runtime::new().unwrap();
     let f = add::create(&rt).unwrap();
     assert!(f.is_host_function());
-    let ns = Object::new(&rt);
+    let ns = Object::new(&rt).unwrap();
     add::register_on(&ns).unwrap();
     rt.global().set("ns", ns).unwrap();
     assert_eq!(rt.eval("ns.add(2, 3)").unwrap().as_number(), Some(5.0));

@@ -45,7 +45,7 @@ fn read_out(cells: &[Cell<u8>], offset: usize, out: &mut [u8]) -> Result<()> {
     let end = offset
         .checked_add(out.len())
         .filter(|&end| end <= cells.len())
-        .ok_or_else(|| Error::RuntimeError("read is outside the buffer".into()))?;
+        .ok_or_else(|| Error::InvalidArgument("read is outside the buffer".into()))?;
     for (byte, cell) in out.iter_mut().zip(&cells[offset..end]) {
         *byte = cell.get();
     }
@@ -56,7 +56,7 @@ fn write_in(cells: &[Cell<u8>], offset: usize, bytes: &[u8]) -> Result<()> {
     let end = offset
         .checked_add(bytes.len())
         .filter(|&end| end <= cells.len())
-        .ok_or_else(|| Error::RuntimeError("write is outside the buffer".into()))?;
+        .ok_or_else(|| Error::InvalidArgument("write is outside the buffer".into()))?;
     for (cell, byte) in cells[offset..end].iter().zip(bytes) {
         cell.set(*byte);
     }
@@ -321,11 +321,8 @@ impl_handle!(
     "buffer",
     HermesValueKind_Object,
     hermes__Object__Release,
-    into_array_buffer
+    into_array_buffer,
+    strict_equals = hermes__Object__StrictEquals,
+    unique_id = hermes__Object__GetUniqueID,
+    debug = |this, f| { write!(f, "ArrayBuffer(size={})", this.size()) }
 );
-
-impl std::fmt::Debug for ArrayBuffer<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "ArrayBuffer(size={})", self.size())
-    }
-}

@@ -29,7 +29,7 @@ fn main() {
 
     // -- PropNameId-based property access ------------------------------------
     let key = PropNameId::from_utf8(&rt, "version").unwrap();
-    let version = obj.get_with_propname(&key).unwrap();
+    let version = obj.get(&key).unwrap();
     println!(
         "version (via PropNameId) = {}",
         version.as_number().unwrap()
@@ -46,12 +46,12 @@ fn main() {
     let arr_val = rt.create_value_from_json("[10, 20, 30]").unwrap();
     let arr_obj = arr_val.into_object().unwrap();
     let idx = Value::from_number(&rt, 1.0);
-    let elem = arr_obj.get_with_value(&idx).unwrap();
+    let elem = arr_obj.get(&idx).unwrap();
     println!("arr[1] via Value key = {}", elem.as_number().unwrap());
 
     // -- Unique IDs ----------------------------------------------------------
-    let obj1 = Object::new(&rt);
-    let obj2 = Object::new(&rt);
+    let obj1 = Object::new(&rt).unwrap();
+    let obj2 = Object::new(&rt).unwrap();
     println!(
         "Unique IDs: obj1={}, obj2={} (different={})",
         obj1.unique_id(),
@@ -95,7 +95,7 @@ fn main() {
     println!("ArrayBuffer size from JS: {}", size);
 
     // -- BigInt --------------------------------------------------------------
-    let big = BigInt::from_i64(&rt, 9_007_199_254_740_993); // 2^53 + 1
+    let big = BigInt::from_i64(&rt, 9_007_199_254_740_993).unwrap(); // 2^53 + 1
     let s = big.to_js_string(10).unwrap();
     println!("BigInt: {}", s.to_rust_string().unwrap());
 
@@ -103,13 +103,13 @@ fn main() {
     println!("BigInt (hex): 0x{}", hex.to_rust_string().unwrap());
 
     // BigInt i64 round-trip
-    let neg = BigInt::from_i64(&rt, -42);
+    let neg = BigInt::from_i64(&rt, -42).unwrap();
     assert_eq!(neg.truncate_to_i64(), -42);
     println!("BigInt i64 round-trip: -42 = {}", neg.truncate_to_i64());
 
     // -- Value cloning -------------------------------------------------------
     let original = rt.eval("'hello world'").unwrap();
-    let cloned = original.duplicate();
+    let cloned = original.duplicate().unwrap();
     assert!(original.strict_equals(&cloned));
     println!("Value clone: strict_equals = true");
 

@@ -79,14 +79,13 @@ impl_handle!(
     "array",
     HermesValueKind_Object,
     hermes__Array__Release,
-    into_array
-);
-
-impl std::fmt::Debug for Array<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.len() {
+    into_array,
+    strict_equals = hermes__Object__StrictEquals,
+    unique_id = hermes__Object__GetUniqueID,
+    debug = |this, f| {
+        match this.len() {
             Ok(len) => write!(f, "Array(len={len})"),
             Err(_) => write!(f, "Array(<error>)"),
         }
     }
-}
+);

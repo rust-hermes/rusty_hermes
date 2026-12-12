@@ -60,6 +60,6 @@ fn report_args<'a>(_rt: &'a Runtime, args: &[Value<'a>]) -> Result<(u64, Object<
         ));
     }
     let id = args[0].as_number().unwrap_or(0.0) as u64;
-    let promise = args[2].duplicate().into_object()?;
+    let promise = args[2].duplicate()?.into_object()?;
     Ok((id, promise))
 }

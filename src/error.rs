@@ -170,7 +170,11 @@ pub(crate) unsafe fn discard_pending_error(rt: *mut HermesRt) {
 }
 
 /// Error type for Hermes operations.
+///
+/// New variants may be added in minor releases, so a `match` on it needs a
+/// wildcard arm.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Error {
     /// A JavaScript exception was thrown. The thrown value (which may be
     /// `undefined`) is available from
@@ -193,6 +197,22 @@ pub enum Error {
         expected: &'static str,
         got: &'static str,
     },
+    /// A handle, key or argument that belongs to one runtime was used with
+    /// another runtime.
+    WrongRuntime,
+    /// An argument is outside what the operation accepts (a range outside a
+    /// buffer, a string with a NUL byte where a C string is needed, ...).
+    InvalidArgument(String),
+    /// Reading or writing a file or an output stream failed.
+    Io {
+        /// The kind of the underlying [`std::io::Error`].
+        kind: std::io::ErrorKind,
+        /// What failed, including the underlying error's message.
+        message: String,
+    },
+    /// A value names an enum variant that does not exist, for example a
+    /// string passed to a `#[derive(FromJs)]` enum.
+    UnknownVariant(String),
     /// Runtime-level error (e.g. failed to create runtime).
     RuntimeError(String),
 }
@@ -249,9 +269,25 @@ impl Error {
                 format!("expected {expected}, got {got}"),
             ),
             Error::RuntimeError(msg) | Error::Native(msg) => (JsErrorKind::Error, msg.clone()),
+            Error::WrongRuntime => (JsErrorKind::Error, WRONG_RUNTIME.to_string()),
+            Error::InvalidArgument(msg) | Error::Io { message: msg, .. } => {
+                (JsErrorKind::Error, msg.clone())
+            }
+            Error::UnknownVariant(name) => (JsErrorKind::Error, format!("unknown variant: {name}")),
+        }
+    }
+
+    /// An [`Error::Io`] for `err`, with `context` (what was being done) in
+    /// front of its message.
+    pub(crate) fn io(context: impl std::fmt::Display, err: &std::io::Error) -> Self {
+        Error::Io {
+            kind: err.kind(),
+            message: format!("{context}: {err}"),
         }
     }
 }
+
+const WRONG_RUNTIME: &str = "value belongs to a different runtime";
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -272,12 +308,25 @@ impl fmt::Display for Error {
                 write!(f, "type error: expected {expected}, got {got}")
             }
             Error::Native(msg) => write!(f, "native error: {msg}"),
+            Error::WrongRuntime => write!(f, "runtime error: {WRONG_RUNTIME}"),
+            Error::InvalidArgument(msg) => write!(f, "invalid argument: {msg}"),
+            Error::Io { message, .. } => write!(f, "I/O error: {message}"),
+            Error::UnknownVariant(name) => write!(f, "unknown variant: {name}"),
             Error::RuntimeError(msg) => write!(f, "runtime error: {msg}"),
         }
     }
 }
 
 impl std::error::Error for Error {}
+
+impl From<std::io::Error> for Error {
+    fn from(err: std::io::Error) -> Self {
+        Error::Io {
+            kind: err.kind(),
+            message: err.to_string(),
+        }
+    }
+}
 
 impl From<String> for Error {
     fn from(msg: String) -> Self {
@@ -373,6 +422,39 @@ mod tests {
             Err(Error::Native("engine said no".into()))
         );
         assert!(!unsafe { hermes__Runtime__HasPendingError(raw) });
+    }
+
+    #[test]
+    fn dedicated_variants_display_and_throw_sensibly() {
+        let io = Error::from(std::io::Error::other("disk full"));
+        assert_eq!(io.to_string(), "I/O error: disk full");
+        assert!(matches!(
+            io,
+            Error::Io {
+                kind: std::io::ErrorKind::Other,
+                ..
+            }
+        ));
+        let cases = [
+            (
+                Error::WrongRuntime,
+                "runtime error: value belongs to a different runtime",
+            ),
+            (
+                Error::InvalidArgument("bad".into()),
+                "invalid argument: bad",
+            ),
+            (
+                Error::UnknownVariant("Nope".into()),
+                "unknown variant: Nope",
+            ),
+        ];
+        for (err, display) in cases {
+            assert_eq!(err.to_string(), display);
+            let (kind, message) = err.js_class_and_message();
+            assert_eq!(kind, JsErrorKind::Error);
+            assert!(display.ends_with(&message), "{display} / {message}");
+        }
     }
 
     #[test]

@@ -58,6 +58,7 @@ mod object;
 mod persistent;
 mod prepared_js;
 mod promise;
+mod property_key;
 mod propnameid;
 mod runtime_data;
 mod string;
@@ -78,6 +79,7 @@ pub use object::{HostObject, Object};
 pub use persistent::Persistent;
 pub use prepared_js::PreparedJavaScript;
 pub use promise::PromiseRejectionTracker;
+pub use property_key::PropertyKey;
 pub use propnameid::PropNameId;
 pub use runtime_data::RuntimeDataKey;
 pub use rusty_hermes_macros::{FromJs, IntoJs, hermes_op};
@@ -266,9 +268,7 @@ pub(crate) fn same_runtime(a: &Runtime, b: &Runtime) -> Result<()> {
     if std::ptr::eq(a.raw, b.raw) {
         Ok(())
     } else {
-        Err(Error::RuntimeError(
-            "value belongs to a different runtime".into(),
-        ))
+        Err(Error::WrongRuntime)
     }
 }
 
@@ -399,10 +399,10 @@ impl TripwireContext<'_> {
         if code == 0 {
             Ok(())
         } else {
-            Err(Error::RuntimeError(format!(
-                "failed to write a heap snapshot to {path}: {}",
-                std::io::Error::from_raw_os_error(code)
-            )))
+            Err(Error::io(
+                format_args!("failed to write a heap snapshot to {path}"),
+                &std::io::Error::from_raw_os_error(code),
+            ))
         }
     }
 }
@@ -1131,7 +1131,7 @@ impl Runtime {
         let copy = value.duplicate();
         let mut raw = value.into_raw();
         unsafe { hermes__Runtime__SetLastException(self.raw, &mut raw) };
-        Some(copy)
+        copy.ok()
     }
 
     // -- GC -----------------------------------------------------------------------
@@ -1257,7 +1257,7 @@ impl Runtime {
     /// engine was built without the profiler, as on WebAssembly.
     pub fn enable_sampling_profiler_with_rate(hz: f64) -> Result<()> {
         if !(hz.is_finite() && hz > 0.0 && (1.0 / hz).is_finite()) {
-            return Err(Error::RuntimeError(format!(
+            return Err(Error::InvalidArgument(format!(
                 "sampling profiler rate must be finite and positive, got {hz}"
             )));
         }
@@ -1278,7 +1278,7 @@ impl Runtime {
     /// Dump the sampled profiler trace to a file.
     pub fn dump_sampled_trace_to_file(filename: &str) -> Result<()> {
         let c_str = std::ffi::CString::new(filename)
-            .map_err(|_| Error::RuntimeError("filename contains a NUL byte".into()))?;
+            .map_err(|_| Error::InvalidArgument("filename contains a NUL byte".into()))?;
         if unsafe { hermes__DumpSampledTraceToFile(c_str.as_ptr()) } {
             Ok(())
         } else {
