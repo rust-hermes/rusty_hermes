@@ -172,7 +172,9 @@ impl Runtime {
     /// [`set_data`](Self::set_data), if there is one and it has type `T`.
     pub fn data<T: 'static>(&self, key: RuntimeDataKey) -> Option<Rc<T>> {
         let (hi, lo) = key.halves();
-        let data = unsafe { hermes__Runtime__GetDataIf(self.raw, hi, lo, typed_data_deleter) };
+        let data = crate::error::clear_pending(self.raw, unsafe {
+            hermes__Runtime__GetDataIf(self.raw, hi, lo, typed_data_deleter)
+        });
         if data.is_null() {
             return None;
         }
