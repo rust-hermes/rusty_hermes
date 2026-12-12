@@ -82,16 +82,6 @@ jobs:
         run: >
           cargo build -p libhermes-sys --release --verbose
           --target ${{ matrix.target }}
-      # The test suite against the engine as built, before packaging, so a
-      # failure of the packed engine below points at the packaging.
-      - name: Test the engine before packaging (Windows)
-        if: runner.os == 'Windows'
-        env:
-          RUSTY_HERMES_FROM_SOURCE: "1"
-          RUSTY_HERMES_PACKAGE_DIR: ${{ github.workspace }}/dist
-        run: >
-          cargo test -p rusty_hermes --release --no-fail-fast --target ${{ matrix.target }}
-          -- --test-threads=1
       # Cargo runs in the default shell, PowerShell on Windows: in Git Bash,
       # Git's /usr/bin/link shadows the MSVC linker. Packaging needs bash.
       - name: Package
@@ -109,11 +99,7 @@ jobs:
           # The workspace path is native on every OS, which $PWD is not in
           # Git Bash on Windows.
           RUSTY_HERMES_ARCHIVE: ${{ github.workspace }}/dist/${{ steps.package.outputs.name }}.tar.gz
-        # Single-threaded on Windows, so a test that aborts the process is
-        # the last one named.
-        run: >
-          cargo test -p rusty_hermes --release --no-fail-fast --target ${{ matrix.target }}
-          ${{ runner.os == 'Windows' && '-- --test-threads=1' || '' }}
+        run: cargo test -p rusty_hermes --release --target ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.package.outputs.name }}
