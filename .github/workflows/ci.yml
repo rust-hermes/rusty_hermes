@@ -52,6 +52,15 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Downstream crate smoke test
         run: cargo run -p downstream
+      # A new feature set gets its own engine build directory; its C++
+      # compiles are the same as above, so sccache serves them.
+      - name: Static libstdc++ (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --example hello --features static-libstdcxx
+          ldd target/debug/examples/hello
+          ! ldd target/debug/examples/hello | grep -q libstdc++
+          target/debug/examples/hello
       - name: sccache stats
         run: sccache --show-stats
 

@@ -113,6 +113,22 @@ fn main() {
             binding.flag(flag);
         }
     }
+    // Link the C++ standard library statically (`static-libstdcxx`). Only
+    // libstdc++ on non-Apple Unix targets: Apple's libc++ is part of the OS,
+    // and the wasi build already links its C++ runtime statically.
+    let static_cxx = env::var_os("CARGO_FEATURE_STATIC_LIBSTDCXX").is_some()
+        && wasi.is_none()
+        && target_vendor != "apple";
+    if env::var_os("CARGO_FEATURE_STATIC_LIBSTDCXX").is_some() && target_vendor == "apple" {
+        println!(
+            "cargo:warning=the `static-libstdcxx` feature has no effect on Apple platforms; \
+             libc++ is a system library and stays dynamically linked"
+        );
+    }
+    if static_cxx {
+        // cc would otherwise emit a dynamic `-lstdc++` of its own.
+        binding.cpp_link_stdlib(None);
+    }
     binding.compile("hermes_binding");
 
     // Link the archives we need. Static archives don't embed transitive
@@ -176,7 +192,11 @@ fn main() {
     } else {
         // Unicode support comes from Hermes's own tables (PlatformUnicodeHermes),
         // so no ICU is linked.
-        println!("cargo:rustc-link-lib=stdc++");
+        if static_cxx {
+            link_static_libstdcxx(&binding);
+        } else {
+            println!("cargo:rustc-link-lib=stdc++");
+        }
     }
 }
 
@@ -283,6 +303,34 @@ fn configure_wasi_engine(config: &mut Config, sdk: &WasiSdk, host_compilers: &Pa
         .define("HERMES_ENABLE_NAPI", "OFF")
         .define("CMAKE_C_FLAGS", &cflags)
         .define("CMAKE_CXX_FLAGS", &cxxflags);
+}
+
+/// Links `libstdc++.a` into the final binary. The archive lives in the
+/// compiler's private library directory, which rustc does not search, so ask
+/// the compiler where it is. `-bundle` leaves it out of this crate's rlib and
+/// passes it to the final link instead.
+fn link_static_libstdcxx(binding: &cc::Build) {
+    let compiler = binding.get_compiler();
+    let output = compiler
+        .to_command()
+        .arg("-print-file-name=libstdc++.a")
+        .output()
+        .unwrap_or_else(|e| panic!("running {}: {e}", compiler.path().display()));
+    let path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    // When the file is missing, the compiler echoes the bare name back.
+    if !output.status.success() || !path.is_absolute() || !path.exists() {
+        panic!(
+            "the `static-libstdcxx` feature needs libstdc++.a, which {} could not find; \
+             install the static libstdc++ package (for example libstdc++-<version>-dev \
+             or libstdc++-static)",
+            compiler.path().display()
+        );
+    }
+    println!(
+        "cargo:rustc-link-search=native={}",
+        path.parent().unwrap().display()
+    );
+    println!("cargo:rustc-link-lib=static:-bundle=stdc++");
 }
 
 fn env_bool(name: &str) -> bool {
