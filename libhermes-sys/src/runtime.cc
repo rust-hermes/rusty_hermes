@@ -8,6 +8,10 @@
 #include <cerrno>
 #include <cstring>
 #include <stdexcept>
+#include <string>
+#if !defined(_MSC_VER)
+#include <cxxabi.h>
+#endif
 
 #ifdef __wasi__
 #include <time.h>
@@ -267,6 +271,26 @@ static void record_create_error(const char* reason) noexcept {
   }
 }
 
+// Record why creation failed when the exception is not a std::exception,
+// from inside its catch block: its type name, where the C++ ABI tells it
+// (not on MSVC). Never throws.
+static void record_unknown_create_error() noexcept {
+  try {
+    std::string reason = "unknown C++ exception";
+#if !defined(_MSC_VER)
+    if (const std::type_info* type = abi::__cxa_current_exception_type()) {
+      reason += " of type ";
+      reason += type->name();
+    }
+#endif
+    t_create_error = std::move(reason);
+    t_has_create_error = true;
+  } catch (...) {
+    t_create_error.clear();
+    t_has_create_error = false;
+  }
+}
+
 static void clear_create_error() noexcept {
   t_create_error.clear();
   t_has_create_error = false;
@@ -293,7 +317,7 @@ HermesRt* hermes__Runtime__New(void) {
     record_create_error(e.what());
     return nullptr;
   } catch (...) {
-    record_create_error("unknown C++ exception");
+    record_unknown_create_error();
     return nullptr;
   }
 }
@@ -319,7 +343,7 @@ HermesRt* hermes__Runtime__NewWithConfig(const HermesRuntimeConfig* cfg) {
     }
     return nullptr;
   } catch (...) {
-    record_create_error("unknown C++ exception");
+    record_unknown_create_error();
     if (cfg->gc_tripwire_finalizer) {
       cfg->gc_tripwire_finalizer(cfg->gc_tripwire_user_data);
     }
@@ -424,7 +448,7 @@ HermesRt* hermes__Runtime__NewWithConfig(const HermesRuntimeConfig* cfg) {
     record_create_error(e.what());
     return nullptr;
   } catch (...) {
-    record_create_error("unknown C++ exception");
+    record_unknown_create_error();
     return nullptr;
   }
 }
