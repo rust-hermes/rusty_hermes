@@ -1,4 +1,4 @@
-//! Compile-fail tests for the `#[hermes_op]` diagnostics. They live in the
+//! Compile-fail tests for the `#[hermes_op]` and derive diagnostics. They live in the
 //! macros crate so they do not need the engine to be built.
 #[test]
 fn ui() {

@@ -1,0 +1,5 @@
+error: unknown hermes attribute `default`, expected `rename_all`
+ --> tests/ui/derive_container_field_attr.rs:4:10
+  |
+4 | #[hermes(default)]
+  |          ^^^^^^^

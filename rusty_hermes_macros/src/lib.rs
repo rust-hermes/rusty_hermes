@@ -1,3 +1,4 @@
+mod attr;
 mod from_js;
 mod into_js;
 mod op;
@@ -23,9 +24,13 @@ pub(crate) fn js_name(ident: &syn::Ident) -> String {
 /// - Enum unit variants become JS strings (`"VariantName"`).
 /// - Enum struct/tuple/newtype variants become `{"VariantName": payload}`.
 ///
+/// The JS names can be changed with `#[hermes(...)]` attributes, shared with
+/// `#[derive(FromJs)]`; see [`FromJs`](derive@FromJs#attributes). A field
+/// marked `#[hermes(skip)]` is not written.
+///
 /// Types that implement `IntoJs` can also be returned from `#[hermes_op]`
 /// functions.
-#[proc_macro_derive(IntoJs)]
+#[proc_macro_derive(IntoJs, attributes(hermes))]
 pub fn derive_into_js(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     into_js::expand(&input).into()
@@ -40,11 +45,50 @@ pub fn derive_into_js(input: TokenStream) -> TokenStream {
 /// - Newtype structs transparently convert the inner value.
 /// - Tuple structs are read from JS arrays.
 /// - Enum unit variants are read from JS strings.
-/// - Enum struct/tuple/newtype variants are read from `{"VariantName": payload}`.
+/// - Enum struct/tuple/newtype variants are read from `{"VariantName": payload}`
+///   (an object with exactly one own enumerable key).
 ///
 /// Types that implement `FromJs` can also be used as `#[hermes_op]` function
 /// arguments.
-#[proc_macro_derive(FromJs)]
+///
+/// # Attributes
+///
+/// Both derives read the same `#[hermes(...)]` attributes:
+///
+/// | Attribute | On | Effect |
+/// |---|---|---|
+/// | `rename_all = "rule"` | struct | Renames every field. |
+/// | `rename_all = "rule"` | enum | Renames every variant (not their fields). |
+/// | `rename = "name"` | variant | The variant's JS name. |
+/// | `rename_all = "rule"` | struct variant | Renames the variant's fields. |
+/// | `rename = "name"` | named field | The field's JS key. |
+/// | `default` | named field | `FromJs`: a missing (`undefined`) property becomes `Default::default()`. |
+/// | `default = "path"` | named field | Same, calling the function `path()` instead. |
+/// | `skip` | named field | Never converted: `IntoJs` leaves it out and `FromJs` fills it with `Default::default()` (or the `default = "path"` function), so the field's type must implement `Default` for `FromJs`. |
+///
+/// The rules are those of serde: `lowercase`, `UPPERCASE`, `PascalCase`,
+/// `camelCase`, `snake_case`, `SCREAMING_SNAKE_CASE`, `kebab-case` and
+/// `SCREAMING-KEBAB-CASE`. Fields are taken to be `snake_case` and variants
+/// `PascalCase`. An explicit `rename` wins over `rename_all`. Two fields (or
+/// variants) with the same JS name, `skip` together with `rename`, and field
+/// attributes on tuple fields are compile errors.
+///
+/// ```ignore
+/// #[derive(IntoJs, FromJs)]
+/// #[hermes(rename_all = "camelCase")]
+/// struct Settings {
+///     user_name: String,              // "userName"
+///     #[hermes(rename = "max-retries")]
+///     max_retries: u32,               // "max-retries"
+///     #[hermes(default)]
+///     verbose: bool,                  // false when missing
+///     #[hermes(default = "default_port")]
+///     port: u16,                      // default_port() when missing
+///     #[hermes(skip)]
+///     cache: Vec<u8>,                 // never converted
+/// }
+/// ```
+#[proc_macro_derive(FromJs, attributes(hermes))]
 pub fn derive_from_js(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     from_js::expand(&input).into()

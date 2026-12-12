@@ -1,0 +1,5 @@
+error: `skip` and `rename` cannot be combined: a skipped field has no JS name
+ --> tests/ui/derive_skip_and_rename.rs:5:5
+  |
+5 |     #[hermes(skip, rename = "x")]
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

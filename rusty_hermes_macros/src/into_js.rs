@@ -1,6 +1,8 @@
 use proc_macro2::TokenStream;
-use quote::quote;
-use syn::{Data, DeriveInput, Fields};
+use quote::{format_ident, quote};
+use syn::{Data, DeriveInput};
+
+use crate::attr::{ContainerAttrs, Shape, parse_variants};
 
 /// Build generics for `impl<'rt, ...> Trait<'rt> for Type<...>`, adding the
 /// `'rt` lifetime in front of the type's own generics and requiring every type
@@ -17,174 +19,149 @@ pub(crate) fn impl_generics_with_rt(input: &DeriveInput, bound: TokenStream) -> 
 }
 
 pub fn expand(input: &DeriveInput) -> TokenStream {
+    match try_expand(input) {
+        Ok(tokens) => tokens,
+        Err(err) => err.to_compile_error(),
+    }
+}
+
+fn try_expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let name = &input.ident;
     let generics = impl_generics_with_rt(input, quote!(::rusty_hermes::IntoJs<'rt>));
     let (impl_generics, _, where_clause) = generics.split_for_impl();
     let (_, ty_generics, _) = input.generics.split_for_impl();
+    let container = ContainerAttrs::parse(&input.attrs)?;
 
     let body = match &input.data {
-        Data::Struct(data) => expand_struct(&data.fields),
-        Data::Enum(data) => expand_enum(data),
+        Data::Struct(data) => {
+            let shape = Shape::parse(&data.fields, container.rename_all)?;
+            let pattern = destructure(&quote!(Self), &shape);
+            let build = match shape {
+                Shape::Unit => {
+                    quote! { ::core::result::Result::Ok(::rusty_hermes::Value::null(rt)) }
+                }
+                _ => build(&shape),
+            };
+            quote! {
+                let #pattern = self;
+                #build
+            }
+        }
+        Data::Enum(data) => {
+            let arms = parse_variants(&data.variants, &container)?
+                .into_iter()
+                .map(|v| {
+                    let ident = v.ident;
+                    let name = &v.name;
+                    let pattern = destructure(&quote!(Self::#ident), &v.shape);
+                    let build = match v.shape {
+                        // Unit variants are strings, the others `{name: payload}`.
+                        Shape::Unit => quote! { ::rusty_hermes::IntoJs::into_js(#name, rt) },
+                        _ => {
+                            let payload = build(&v.shape);
+                            quote! {{
+                                let __payload = #payload?;
+                                let __outer = ::rusty_hermes::Object::new(rt)?;
+                                __outer.set(#name, __payload)?;
+                                ::core::result::Result::Ok(__outer.into())
+                            }}
+                        }
+                    };
+                    quote! { #pattern => #build, }
+                });
+            quote! {
+                match self {
+                    #(#arms)*
+                }
+            }
+        }
         Data::Union(_) => {
-            return syn::Error::new_spanned(input, "IntoJs cannot be derived for unions")
-                .to_compile_error();
+            return Err(syn::Error::new_spanned(
+                input,
+                "IntoJs cannot be derived for unions",
+            ));
         }
     };
 
-    quote! {
+    Ok(quote! {
         impl #impl_generics ::rusty_hermes::IntoJs<'rt> for #name #ty_generics #where_clause {
             fn into_js(self, rt: &'rt ::rusty_hermes::Runtime) -> ::rusty_hermes::Result<::rusty_hermes::Value<'rt>> {
                 #body
             }
         }
-    }
+    })
 }
 
-fn expand_struct(fields: &Fields) -> TokenStream {
-    match fields {
-        Fields::Named(named) => {
-            let field_sets: Vec<_> = named
-                .named
+/// The name a destructuring pattern binds field `i` to. Generated names, so
+/// that a field called `rt` cannot shadow the expansion's locals.
+fn binding(i: usize) -> syn::Ident {
+    format_ident!("__field{}", i)
+}
+
+/// A pattern for `path` (`Self` or `Self::Variant`) that moves every field
+/// that is not skipped into `binding(i)`.
+fn destructure(path: &TokenStream, shape: &Shape) -> TokenStream {
+    match shape {
+        Shape::Named(fields) => {
+            let bound = fields
                 .iter()
-                .map(|f| {
-                    let ident = f.ident.as_ref().unwrap();
-                    let key = crate::js_name(ident);
-                    quote! {
-                        obj.set(#key, ::rusty_hermes::IntoJs::into_js(self.#ident, rt)?)?;
-                    }
-                })
-                .collect();
-            quote! {
-                let obj = ::rusty_hermes::Object::new(rt)?;
-                #(#field_sets)*
-                Ok(obj.into())
-            }
+                .enumerate()
+                .filter(|(_, f)| !f.skip)
+                .map(|(i, f)| {
+                    let ident = f.ident;
+                    let b = binding(i);
+                    quote! { #ident: #b, }
+                });
+            quote! { #path { #(#bound)* .. } }
         }
-        Fields::Unnamed(unnamed) => {
-            if unnamed.unnamed.len() == 1 {
-                // Newtype struct: transparent
-                quote! {
-                    ::rusty_hermes::IntoJs::into_js(self.0, rt)
-                }
-            } else {
-                // Tuple struct: array
-                let sets: Vec<_> = unnamed
-                    .unnamed
-                    .iter()
-                    .enumerate()
-                    .map(|(i, _)| {
-                        let idx = syn::Index::from(i);
-                        quote! {
-                            arr.set(#i, ::rusty_hermes::IntoJs::into_js(self.#idx, rt)?)?;
-                        }
-                    })
-                    .collect();
-                let len = unnamed.unnamed.len();
-                quote! {
-                    let arr = ::rusty_hermes::Array::new(rt, #len)?;
-                    #(#sets)*
-                    Ok(arr.into())
-                }
-            }
+        Shape::Newtype => {
+            let b = binding(0);
+            quote! { #path(#b) }
         }
-        Fields::Unit => {
-            quote! { Ok(::rusty_hermes::Value::null(rt)) }
+        Shape::Tuple(len) => {
+            let bs = (0..*len).map(binding);
+            quote! { #path(#(#bs),*) }
         }
+        Shape::Unit => path.clone(),
     }
 }
 
-fn expand_enum(data: &syn::DataEnum) -> TokenStream {
-    let arms: Vec<_> = data
-        .variants
-        .iter()
-        .map(|variant| {
-            let vname = &variant.ident;
-            let vname_str = crate::js_name(vname);
-            match &variant.fields {
-                Fields::Unit => {
-                    quote! {
-                        Self::#vname => {
-                            ::rusty_hermes::IntoJs::into_js(#vname_str, rt)
-                        }
-                    }
-                }
-                Fields::Named(named) => {
-                    let field_idents: Vec<_> = named
-                        .named
-                        .iter()
-                        .map(|f| f.ident.as_ref().unwrap())
-                        .collect();
-                    // Bind fields to generated names so a field called `rt`,
-                    // `inner` or `outer` cannot shadow the expansion's locals.
-                    let bindings: Vec<_> = (0..field_idents.len())
-                        .map(|i| quote::format_ident!("__field{}", i))
-                        .collect();
-                    let field_sets: Vec<_> = field_idents
-                        .iter()
-                        .zip(&bindings)
-                        .map(|(ident, binding)| {
-                            let key = crate::js_name(ident);
-                            quote! {
-                                inner.set(#key, ::rusty_hermes::IntoJs::into_js(#binding, rt)?)?;
-                            }
-                        })
-                        .collect();
-                    quote! {
-                        Self::#vname { #(#field_idents: #bindings),* } => {
-                            let inner = ::rusty_hermes::Object::new(rt)?;
-                            #(#field_sets)*
-                            let outer = ::rusty_hermes::Object::new(rt)?;
-                            outer.set(#vname_str, inner)?;
-                            Ok(outer.into())
-                        }
-                    }
-                }
-                Fields::Unnamed(unnamed) => {
-                    if unnamed.unnamed.len() == 1 {
-                        // Newtype variant: {"Variant": value}
-                        quote! {
-                            Self::#vname(v) => {
-                                let payload = ::rusty_hermes::IntoJs::into_js(v, rt)?;
-                                let outer = ::rusty_hermes::Object::new(rt)?;
-                                outer.set(#vname_str, payload)?;
-                                Ok(outer.into())
-                            }
-                        }
-                    } else {
-                        // Tuple variant: {"Variant": [a, b, ...]}
-                        let field_names: Vec<_> = (0..unnamed.unnamed.len())
-                            .map(|i| {
-                                syn::Ident::new(&format!("f{i}"), proc_macro2::Span::call_site())
-                            })
-                            .collect();
-                        let sets: Vec<_> = field_names
-                            .iter()
-                            .enumerate()
-                            .map(|(i, f)| {
-                                quote! {
-                                    arr.set(#i, ::rusty_hermes::IntoJs::into_js(#f, rt)?)?;
-                                }
-                            })
-                            .collect();
-                        let len = unnamed.unnamed.len();
-                        quote! {
-                            Self::#vname(#(#field_names),*) => {
-                                let arr = ::rusty_hermes::Array::new(rt, #len)?;
-                                #(#sets)*
-                                let outer = ::rusty_hermes::Object::new(rt)?;
-                                outer.set(#vname_str, arr)?;
-                                Ok(outer.into())
-                            }
-                        }
-                    }
-                }
-            }
-        })
-        .collect();
-
-    quote! {
-        match self {
-            #(#arms)*
+/// An expression of type `Result<Value>` for the fields bound by
+/// `destructure` (not for `Shape::Unit`, which structs and enums map
+/// differently).
+fn build(shape: &Shape) -> TokenStream {
+    match shape {
+        Shape::Named(fields) => {
+            let sets = fields
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| !f.skip)
+                .map(|(i, f)| {
+                    let key = &f.key;
+                    let b = binding(i);
+                    quote! { __obj.set(#key, ::rusty_hermes::IntoJs::into_js(#b, rt)?)?; }
+                });
+            quote! {{
+                let __obj = ::rusty_hermes::Object::new(rt)?;
+                #(#sets)*
+                ::core::result::Result::<::rusty_hermes::Value<'rt>, ::rusty_hermes::Error>::Ok(__obj.into())
+            }}
         }
+        Shape::Newtype => {
+            let b = binding(0);
+            quote! { ::rusty_hermes::IntoJs::into_js(#b, rt) }
+        }
+        Shape::Tuple(len) => {
+            let sets = (0..*len).map(|i| {
+                let b = binding(i);
+                quote! { __arr.set(#i, ::rusty_hermes::IntoJs::into_js(#b, rt)?)?; }
+            });
+            quote! {{
+                let __arr = ::rusty_hermes::Array::new(rt, #len)?;
+                #(#sets)*
+                ::core::result::Result::<::rusty_hermes::Value<'rt>, ::rusty_hermes::Error>::Ok(__arr.into())
+            }}
+        }
+        Shape::Unit => unreachable!("unit shapes are handled by the caller"),
     }
 }
