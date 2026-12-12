@@ -21,6 +21,9 @@ hermes-debug = ["libhermes-sys/hermes-debug"]
 intl = ["libhermes-sys/intl"]
 # Required for heap snapshots, heap sampling and heap object tracking.
 memory-instrumentation = ["libhermes-sys/memory-instrumentation"]
+# Link the C++ standard library (libstdc++) statically on Linux and other
+# non-Apple Unix targets, for binaries that run without a matching libstdc++.
+static-libstdcxx = ["libhermes-sys/static-libstdcxx"]
 
 [dependencies]
 libhermes-sys = { path = "libhermes-sys", version = "0.5.0" }

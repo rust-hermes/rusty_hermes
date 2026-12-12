@@ -24,6 +24,9 @@ hermes-debug = []
 intl = []
 # Build Hermes with memory instrumentation, required for heap snapshots.
 memory-instrumentation = []
+# Link the C++ standard library (libstdc++) statically on Linux and other
+# non-Apple Unix targets, for binaries that run without a matching libstdc++.
+static-libstdcxx = []
 
 [dependencies]
 
