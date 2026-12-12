@@ -106,9 +106,10 @@ fn main() {
             .define("CMAKE_MSVC_DEBUG_INFORMATION_FORMAT", "Embedded");
     }
 
-    if windows && !msvc {
-        // The Node-API test addons do not configure with MinGW: two of them
-        // produce the same import library. Nothing here uses Node-API.
+    if windows {
+        // The Node-API test addons do not configure with Ninja on Windows:
+        // two of them produce the same import library. Nothing here uses
+        // Node-API.
         config
             .define("HERMES_ENABLE_TEST_SUITE", "OFF")
             .define("HERMES_ENABLE_NAPI", "OFF");
