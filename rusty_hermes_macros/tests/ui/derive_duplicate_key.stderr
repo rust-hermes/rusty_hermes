@@ -1,0 +1,5 @@
+error: fields `a` and `b` both use the JS name "a"
+ --> tests/ui/derive_duplicate_key.rs:7:5
+  |
+7 |     b: f64,
+  |     ^

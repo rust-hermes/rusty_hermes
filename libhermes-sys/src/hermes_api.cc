@@ -148,11 +148,15 @@ void hermes__DisableCodeCoverageProfiler(void) {
 
 // Writes `s` as `<decimal length>:<bytes>`, so the bytes may contain any
 // value, including ':' and NUL.
+// C++ linkage for this helper, which can throw: MSVC's /EHsc assumes that
+// functions with C linkage never do, and drops the handlers around them.
+extern "C++" {
 static void write_counted(std::string& out, const std::string& s) {
   out += std::to_string(s.size());
   out += ':';
   out += s;
 }
+} // extern "C++"
 
 char* hermes__GetExecutedFunctionsAlloc(size_t* out_len) {
   try {

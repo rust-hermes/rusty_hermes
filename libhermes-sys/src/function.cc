@@ -61,6 +61,9 @@ struct HostFunctionThunk {
 // Returns the closure behind `func` if it is a host function created by
 // hermes__Function__CreateFromHostFunction, or nullptr for anything else
 // (JS functions, bound functions, host functions made by other C++ code).
+// C++ linkage for this helper, which can throw: MSVC's /EHsc assumes that
+// functions with C linkage never do, and drops the handlers around them.
+extern "C++" {
 static const HostFunctionClosure* host_function_closure(
     HermesRt* hrt, const jsi::Function& func) {
   if (!func.isHostFunction(rt(hrt))) return nullptr;
@@ -68,6 +71,7 @@ static const HostFunctionClosure* host_function_closure(
       func.getHostFunction(rt(hrt)).target<HostFunctionThunk>();
   return thunk ? thunk->closure.get() : nullptr;
 }
+} // extern "C++"
 
 struct HermesValue hermes__Function__Call(
     HermesRt* hrt,

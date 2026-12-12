@@ -52,6 +52,11 @@ jobs:
         run: cargo build --workspace --all-targets --verbose
       - name: Run tests
         run: cargo test --workspace --verbose
+      # MSVC optimizes exception handling differently from debug builds: a
+      # release-only bug once let C++ exceptions escape the binding.
+      - name: Run tests (release)
+        if: runner.os == 'Windows'
+        run: cargo test --workspace --release
       # In this job to reuse its build of the engine.
       - name: Lint
         if: runner.os == 'Linux'
@@ -81,5 +86,58 @@ jobs:
       - uses: mozilla-actions/sccache-action@v0.0.9
       - name: Run tests under wasmtime
         run: cargo test -p rusty_hermes --target wasm32-wasip3 --verbose
+      - name: sccache stats
+        run: sccache --show-stats
+
+  # The heap snapshot / sampling / tracking APIs exist only with this feature,
+  # and their tests are gated on it. It changes the engine build, so it gets
+  # its own job (and its own sccache entries).
+  test-memory-instrumentation:
+    name: test (memory-instrumentation)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+      - run: rustup update stable
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - name: Run tests
+        run: cargo test -p rusty_hermes --features memory-instrumentation --verbose
+      - name: sccache stats
+        run: sccache --show-stats
+
+  # AddressSanitizer over the Rust code and the C++ engine together: both are
+  # instrumented and share the runtime that rustc links into the test binaries.
+  # (No Miri job: every test drives the C++ engine through FFI, which Miri
+  # cannot execute, and the proc-macro crate has no unsafe code to check.)
+  test-asan:
+    name: test (AddressSanitizer)
+    runs-on: ubuntu-24.04
+    env:
+      # The engine and the binding are built with clang, like rustc's own
+      # sanitizer runtime.
+      CC: clang
+      CXX: clang++
+      # Turns on Hermes's HERMES_ENABLE_ADDRESS_SANITIZER (see the file).
+      CMAKE_TOOLCHAIN_FILE: ${{ github.workspace }}/ci/asan.cmake
+      # For the C++ binding layer compiled by the cc crate.
+      CFLAGS: -fsanitize=address -fno-omit-frame-pointer
+      CXXFLAGS: -fsanitize=address -fno-omit-frame-pointer
+      RUSTFLAGS: -Zsanitizer=address
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+      # libclang-rt-18-dev: clang's sanitizer runtimes, which CMake's
+      # configure checks link against (the tests use rustc's instead).
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build clang libclang-rt-18-dev
+      - run: rustup toolchain install nightly --profile minimal
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      # An explicit --target keeps RUSTFLAGS away from build scripts and proc
+      # macros, which must not be instrumented. Doctests are left out: they
+      # would need RUSTDOCFLAGS and a second link of every example.
+      - name: Run tests
+        run: cargo +nightly test -p rusty_hermes --target x86_64-unknown-linux-gnu --tests --verbose
       - name: sccache stats
         run: sccache --show-stats
