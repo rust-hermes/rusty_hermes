@@ -46,28 +46,44 @@ fn recorded_gc_stats_is_empty_without_recording() {
 
 // -- methods the engine does not support --------------------------------------
 
+// Each unsupported feature in its own test, so a failure names the call.
+
 #[test]
-fn unsupported_instrumentation_reports_an_error() {
+fn unsupported_bridge_traffic_trace_reports_an_error() {
     let rt = Runtime::new().unwrap();
     let err = rt.flush_and_disable_bridge_traffic_trace().unwrap_err();
     assert!(err.to_string().contains("TracingRuntime"), "{err}");
+    // The error leaves the runtime usable.
+    assert_eq!(rt.eval("1 + 2").unwrap().as_number(), Some(3.0));
+}
 
+#[test]
+fn unsupported_basic_block_profile_reports_an_error() {
+    let rt = Runtime::new().unwrap();
     let err = rt
         .write_basic_block_profile_trace_to_file("unused.trace")
         .unwrap_err();
     assert!(err.to_string().contains("hermes.profiler=BB"), "{err}");
+    assert_eq!(rt.eval("1 + 2").unwrap().as_number(), Some(3.0));
+}
 
+#[test]
+fn unsupported_opcode_stats_report_an_error() {
+    let rt = Runtime::new().unwrap();
     let mut out = Vec::new();
     let err = rt.dump_opcode_stats(&mut out).unwrap_err();
     assert!(err.to_string().contains("hermes.profiler=OPCODE"), "{err}");
     assert!(out.is_empty());
+    assert_eq!(rt.eval("1 + 2").unwrap().as_number(), Some(3.0));
+}
 
+#[test]
+fn unsupported_profiler_symbols_report_an_error() {
+    let rt = Runtime::new().unwrap();
     let err = rt
         .dump_profiler_symbols_to_file("unused.symbols")
         .unwrap_err();
     assert!(err.to_string().contains("hermes.profiler=EXTERN"), "{err}");
-
-    // None of them leaves the runtime in a bad state.
     assert_eq!(rt.eval("1 + 2").unwrap().as_number(), Some(3.0));
 }
 
