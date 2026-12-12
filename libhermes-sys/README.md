@@ -1,7 +1,7 @@
 # libhermes-sys
 
 > [!WARNING]
-> This crate currently only supports Linux and macOS. Adding Windows support should be trivial.
+> This crate currently supports Linux, macOS, Windows (MSVC) and WebAssembly (`wasm32-wasip3`).
 
 Low-level Rust FFI bindings for the [Hermes](https://hermesengine.dev) JavaScript engine.
 
@@ -91,6 +91,15 @@ pacman -S cmake git ninja icu python zip readline
 
 ```
 brew install cmake git ninja
+```
+
+**Windows**
+
+Install the Visual Studio Build Tools with the "Desktop development with C++"
+workload, then:
+
+```
+winget install Kitware.CMake Ninja-build.Ninja Git.Git
 ```
 
 Add to your **Cargo.toml**:

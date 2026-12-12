@@ -1347,7 +1347,10 @@ fn compile_to_bytecode(source: &str) -> Vec<u8> {
                 .iter()
                 .cloned()
                 .chain(nested)
-                .map(|out| out.join("out/build/bin/hermesc"))
+                .map(|out| {
+                    out.join("out/build/bin")
+                        .join(format!("hermesc{}", std::env::consts::EXE_SUFFIX))
+                })
                 .filter(|hermesc| hermesc.is_file())
                 .collect();
             (!compilers.is_empty()).then_some(compilers)
