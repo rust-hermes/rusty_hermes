@@ -144,7 +144,9 @@ pub(crate) unsafe fn release<T: 'static>(ptr: *mut c_void) {
     }
 }
 
-#[cfg(test)]
+// The tests park a value from a second thread, which wasm32-wasip3 does not
+// support.
+#[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};

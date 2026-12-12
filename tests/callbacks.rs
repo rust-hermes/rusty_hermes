@@ -3,12 +3,9 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 
 use rusty_hermes::{
-    EventLoopControl, Function, HostObject, JsString, Object, PromiseRejectionTracker, PropNameId,
-    Runtime, RuntimeConfig, Task, Value,
+    Function, HostObject, JsString, Object, PromiseRejectionTracker, PropNameId, Runtime, Value,
 };
 
 /// A runtime that lives for the rest of the test process, so closures can
@@ -97,73 +94,82 @@ fn host_object_returning_foreign_values_throws() {
 
 // -- panics in engine callbacks (#44) --------------------------------------------------------
 
-#[derive(Clone, Default)]
-struct PanickingLoop {
-    scheduled: Arc<AtomicUsize>,
-    kept: Arc<Mutex<Vec<Task>>>,
-}
+// Without unwinding (wasm targets) a panic aborts the process instead.
+#[cfg(panic = "unwind")]
+mod panics {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
-impl EventLoopControl for PanickingLoop {
-    fn schedule_task(&self, task: Task) {
-        // Keep every other task, so both paths are exercised.
-        if self.scheduled.fetch_add(1, Ordering::SeqCst) % 2 == 1 {
-            self.kept.lock().unwrap().push(task);
+    use rusty_hermes::{EventLoopControl, Runtime, RuntimeConfig, Task};
+
+    #[derive(Clone, Default)]
+    struct PanickingLoop {
+        scheduled: Arc<AtomicUsize>,
+        kept: Arc<Mutex<Vec<Task>>>,
+    }
+
+    impl EventLoopControl for PanickingLoop {
+        fn schedule_task(&self, task: Task) {
+            // Keep every other task, so both paths are exercised.
+            if self.scheduled.fetch_add(1, Ordering::SeqCst) % 2 == 1 {
+                self.kept.lock().unwrap().push(task);
+            }
+            panic!("schedule_task panicked");
         }
-        panic!("schedule_task panicked");
-    }
 
-    fn register_task_queue_source(&self) -> u64 {
-        panic!("register_task_queue_source panicked");
-    }
+        fn register_task_queue_source(&self) -> u64 {
+            panic!("register_task_queue_source panicked");
+        }
 
-    fn unregister_task_queue_source(&self, _source_id: u64) {
-        panic!("unregister_task_queue_source panicked");
-    }
-}
-
-#[test]
-fn panic_in_schedule_task_does_not_abort() {
-    let rt = Runtime::with_config(RuntimeConfig::builder().idle_time_gc(true).build()).unwrap();
-    let control = PanickingLoop::default();
-    rt.set_event_loop_control(control.clone()).unwrap();
-    for _ in 0..3 {
-        for _ in 0..20_000 {
-            drop(rt.global());
+        fn unregister_task_queue_source(&self, _source_id: u64) {
+            panic!("unregister_task_queue_source panicked");
         }
     }
-    assert!(
-        control.scheduled.load(Ordering::SeqCst) > 0,
-        "expected an idle GC task to be scheduled"
-    );
-    for task in std::mem::take(&mut *control.kept.lock().unwrap()) {
-        task.run(&rt).unwrap();
+
+    #[test]
+    fn panic_in_schedule_task_does_not_abort() {
+        let rt = Runtime::with_config(RuntimeConfig::builder().idle_time_gc(true).build()).unwrap();
+        let control = PanickingLoop::default();
+        rt.set_event_loop_control(control.clone()).unwrap();
+        for _ in 0..3 {
+            for _ in 0..20_000 {
+                drop(rt.global());
+            }
+        }
+        assert!(
+            control.scheduled.load(Ordering::SeqCst) > 0,
+            "expected an idle GC task to be scheduled"
+        );
+        for task in std::mem::take(&mut *control.kept.lock().unwrap()) {
+            task.run(&rt).unwrap();
+        }
+        assert_eq!(rt.eval("1 + 1").unwrap().as_number(), Some(2.0));
     }
-    assert_eq!(rt.eval("1 + 1").unwrap().as_number(), Some(2.0));
-}
 
-struct PanicsOnDrop(Arc<AtomicUsize>);
+    struct PanicsOnDrop(Arc<AtomicUsize>);
 
-impl EventLoopControl for PanicsOnDrop {
-    fn schedule_task(&self, _task: Task) {}
-}
-
-impl Drop for PanicsOnDrop {
-    fn drop(&mut self) {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        panic!("control dropped");
+    impl EventLoopControl for PanicsOnDrop {
+        fn schedule_task(&self, _task: Task) {}
     }
-}
 
-#[test]
-fn panic_dropping_an_event_loop_control_does_not_abort() {
-    let drops = Arc::new(AtomicUsize::new(0));
-    let rt = Runtime::new().unwrap();
-    rt.set_event_loop_control(PanicsOnDrop(Arc::clone(&drops)))
-        .unwrap();
-    rt.set_event_loop_control(PanicsOnDrop(Arc::clone(&drops)))
-        .unwrap();
-    drop(rt);
-    assert_eq!(drops.load(Ordering::SeqCst), 2);
+    impl Drop for PanicsOnDrop {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            panic!("control dropped");
+        }
+    }
+
+    #[test]
+    fn panic_dropping_an_event_loop_control_does_not_abort() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let rt = Runtime::new().unwrap();
+        rt.set_event_loop_control(PanicsOnDrop(Arc::clone(&drops)))
+            .unwrap();
+        rt.set_event_loop_control(PanicsOnDrop(Arc::clone(&drops)))
+            .unwrap();
+        drop(rt);
+        assert_eq!(drops.load(Ordering::SeqCst), 2);
+    }
 }
 
 #[test]
