@@ -146,6 +146,32 @@ void hermes__DisableCodeCoverageProfiler(void) {
   root_api()->disableCodeCoverageProfiler();
 }
 
+// Writes `s` as `<decimal length>:<bytes>`, so the bytes may contain any
+// value, including ':' and NUL.
+static void write_counted(std::string& out, const std::string& s) {
+  out += std::to_string(s.size());
+  out += ':';
+  out += s;
+}
+
+char* hermes__GetExecutedFunctionsAlloc(size_t* out_len) {
+  try {
+    auto executed = root_api()->getExecutedFunctions();
+    std::string out;
+    out += std::to_string(executed.size());
+    out += ';';
+    for (const auto& [name, funcs] : executed) {
+      write_counted(out, name);
+      out += std::to_string(funcs.size());
+      out += ';';
+      for (const auto& f : funcs) write_counted(out, f);
+    }
+    return alloc_string(out, out_len);
+  } catch (...) {
+    return nullptr;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Per-runtime profiling
 // ---------------------------------------------------------------------------
