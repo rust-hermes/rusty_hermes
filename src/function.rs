@@ -155,7 +155,7 @@ impl<'rt> Function<'rt> {
             .into_function()?;
         factory
             .call(&[
-                JsString::new(rt, name).into(),
+                JsString::new(rt, name)?.into(),
                 Value::from_number(rt, f64::from(param_count)),
                 init.into(),
             ])?

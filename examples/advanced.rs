@@ -28,7 +28,7 @@ fn main() {
     println!("Parsed JSON: name = {}", name.to_rust_string().unwrap());
 
     // -- PropNameId-based property access ------------------------------------
-    let key = PropNameId::from_utf8(&rt, "version");
+    let key = PropNameId::from_utf8(&rt, "version").unwrap();
     let version = obj.get_with_propname(&key).unwrap();
     println!(
         "version (via PropNameId) = {}",
@@ -59,10 +59,10 @@ fn main() {
         obj1.unique_id() != obj2.unique_id()
     );
 
-    let s1 = JsString::new(&rt, "hello");
+    let s1 = JsString::new(&rt, "hello").unwrap();
     println!("String unique ID: {}", s1.unique_id());
 
-    let pn = PropNameId::from_utf8(&rt, "test");
+    let pn = PropNameId::from_utf8(&rt, "test").unwrap();
     println!("PropNameId unique ID: {}", pn.unique_id());
 
     // -- PreparedJavaScript (compile once, run many) -------------------------

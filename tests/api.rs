@@ -56,7 +56,7 @@ fn global_property() {
     assert_eq!(val.as_number(), Some(42.0));
 
     // Set a string
-    let js_str = JsString::new(&rt, "hello from rust");
+    let js_str = JsString::new(&rt, "hello from rust").unwrap();
     global.set("greeting", js_str).unwrap();
     let val2 = rt.eval("greeting").unwrap();
     let s: JsString = val2.into_string().unwrap();
@@ -315,9 +315,9 @@ fn object_is_checks() {
 #[test]
 fn js_string_operations() {
     let rt = Runtime::new().unwrap();
-    let s1 = JsString::new(&rt, "hello");
-    let s2 = JsString::new(&rt, "hello");
-    let s3 = JsString::new(&rt, "world");
+    let s1 = JsString::new(&rt, "hello").unwrap();
+    let s2 = JsString::new(&rt, "hello").unwrap();
+    let s3 = JsString::new(&rt, "world").unwrap();
 
     assert!(s1.strict_equals(&s2));
     assert!(!s1.strict_equals(&s3));
@@ -541,16 +541,16 @@ fn object_is_host_object() {
 #[test]
 fn propnameid_from_utf8() {
     let rt = Runtime::new().unwrap();
-    let name = PropNameId::from_utf8(&rt, "hello");
+    let name = PropNameId::from_utf8(&rt, "hello").unwrap();
     assert_eq!(name.to_rust_string().unwrap(), "hello");
 }
 
 #[test]
 fn propnameid_equals() {
     let rt = Runtime::new().unwrap();
-    let a = PropNameId::from_utf8(&rt, "foo");
-    let b = PropNameId::from_utf8(&rt, "foo");
-    let c = PropNameId::from_utf8(&rt, "bar");
+    let a = PropNameId::from_utf8(&rt, "foo").unwrap();
+    let b = PropNameId::from_utf8(&rt, "foo").unwrap();
+    let c = PropNameId::from_utf8(&rt, "bar").unwrap();
     assert!(a.equals(&b));
     assert!(!a.equals(&c));
 }
@@ -558,7 +558,7 @@ fn propnameid_equals() {
 #[test]
 fn propnameid_from_string() {
     let rt = Runtime::new().unwrap();
-    let s = JsString::new(&rt, "test");
+    let s = JsString::new(&rt, "test").unwrap();
     let name = PropNameId::from_string(&rt, &s).unwrap();
     assert_eq!(name.to_rust_string().unwrap(), "test");
 }
@@ -706,7 +706,7 @@ fn drain_microtasks() {
 fn object_get_set_with_propname() {
     let rt = Runtime::new().unwrap();
     let obj = Object::new(&rt);
-    let key = PropNameId::from_utf8(&rt, "myProp");
+    let key = PropNameId::from_utf8(&rt, "myProp").unwrap();
 
     obj.set_with_propname(&key, 99.0).unwrap();
     assert!(obj.has_with_propname(&key).unwrap());
@@ -771,7 +771,7 @@ fn delete_property() {
 fn delete_property_with_propname() {
     let rt = Runtime::new().unwrap();
     let obj = Object::new(&rt);
-    let key = PropNameId::from_utf8(&rt, "bar");
+    let key = PropNameId::from_utf8(&rt, "bar").unwrap();
     obj.set("bar", 2.0).unwrap();
     assert!(obj.has("bar").unwrap());
     obj.delete_with_propname(&key).unwrap();
@@ -783,7 +783,7 @@ fn delete_property_with_value() {
     let rt = Runtime::new().unwrap();
     let obj = Object::new(&rt);
     obj.set("baz", 3.0).unwrap();
-    let key = Value::from(JsString::new(&rt, "baz"));
+    let key = Value::from(JsString::new(&rt, "baz").unwrap());
     obj.delete_with_value(&key).unwrap();
     assert!(!obj.has("baz").unwrap());
 }
@@ -973,8 +973,8 @@ fn unique_id_object() {
 #[test]
 fn unique_id_string() {
     let rt = Runtime::new().unwrap();
-    let s1 = JsString::new(&rt, "hello");
-    let s2 = JsString::new(&rt, "world");
+    let s1 = JsString::new(&rt, "hello").unwrap();
+    let s2 = JsString::new(&rt, "world").unwrap();
     let id1 = s1.unique_id();
     let id2 = s2.unique_id();
     assert_ne!(id1, 0);
@@ -985,8 +985,8 @@ fn unique_id_string() {
 #[test]
 fn unique_id_propnameid() {
     let rt = Runtime::new().unwrap();
-    let p1 = PropNameId::from_utf8(&rt, "alpha");
-    let p2 = PropNameId::from_utf8(&rt, "beta");
+    let p1 = PropNameId::from_utf8(&rt, "alpha").unwrap();
+    let p2 = PropNameId::from_utf8(&rt, "beta").unwrap();
     let id1 = p1.unique_id();
     let id2 = p2.unique_id();
     assert_ne!(id1, 0);

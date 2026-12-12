@@ -170,15 +170,16 @@ fn expand_enum(data: &syn::DataEnum) -> TokenStream {
         quote! {
             ::rusty_hermes::ValueKind::Object => {
                 let obj = value.duplicate().into_object()?;
-                let names = obj.property_names()?;
+                let names = obj.keys()?;
                 let count = names.len()?;
                 if count != 1 {
                     return Err(::rusty_hermes::Error::RuntimeError(
                         format!("expected object with exactly 1 key for enum, got {}", count)
                     ));
                 }
-                let variant_name = names.get(0)?.into_string()?.to_rust_string()?;
-                let payload = obj.get(&variant_name)?;
+                let name = names.get(0)?;
+                let payload = obj.get_with_value(&name)?;
+                let variant_name = name.into_string()?.to_rust_string()?;
                 match variant_name.as_str() {
                     #(#object_arms)*
                     other => Err(::rusty_hermes::Error::RuntimeError(

@@ -36,7 +36,10 @@ rt.global().set("label", "hello").unwrap();
 `#[hermes_op]` turns a Rust function into a JS host function with automatic
 argument and return-value conversion. Arguments can be any `FromJs` type
 (numbers, `bool`, `String`, `Option<T>`, `Vec<T>`, maps, sets, derived
-types); return values can be any `IntoJs` type or a `Result`.
+types); return values can be any `IntoJs` type or a `Result`. Maps
+(`HashMap<String, T>`, `BTreeMap<String, T>`) and derived data-carrying enums
+read an object's own enumerable keys, like `Object.keys`; inherited properties
+are ignored.
 
 ```rust
 use rusty_hermes::{Error, Runtime, hermes_op};
@@ -125,9 +128,11 @@ let user: User = rusty_hermes::FromJs::from_js(&rt, &js_obj).unwrap();
 JavaScript exceptions surface as `Error::JsException { message, name, stack }`.
 The thrown value itself is available from `Runtime::take_last_exception`.
 Engine failures with no thrown value (JSI's `JSINativeException`, such as heap
-exhaustion) surface as `Error::Native(message)` instead. A `stack` carried by
-an `Error::JsException` (see `Error::with_stack`) becomes the `stack` property
-of the error object when it is thrown into JavaScript.
+exhaustion) surface as `Error::Native(message)` instead. A Rust string longer
+than the engine's limit (about 2^28 code units) is reported as a `RangeError`
+by `JsString::new`, `IntoJs` and the setters that use them, not a panic. A
+`stack` carried by an `Error::JsException` (see `Error::with_stack`) becomes
+the `stack` property of the error object when it is thrown into JavaScript.
 Errors returned from ops, closures and host objects are thrown into JavaScript
 as exceptions of the matching class, so `try`/`catch` and promise rejection
 behave as expected. Panics inside host code are caught and thrown as errors,
