@@ -192,13 +192,13 @@ Install the required build dependencies:
 **Ubuntu**
 
 ```
-apt install cmake git ninja-build libicu-dev python zip libreadline-dev
+apt install cmake git ninja-build python zip libreadline-dev
 ```
 
 **Arch**
 
 ```
-pacman -S cmake git ninja icu python zip readline
+pacman -S cmake git ninja python zip readline
 ```
 
 **macOS via Homebrew**
