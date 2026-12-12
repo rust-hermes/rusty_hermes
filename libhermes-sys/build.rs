@@ -99,21 +99,31 @@ impl Engine {
         }
     }
 
-    /// The name of the prebuilt engine for this configuration, without
-    /// extension: `libhermes-<version>-<target>[-memory-instrumentation][-intl]`.
-    fn prebuilt_name(&self, target: &str) -> String {
-        let mut name = format!(
-            "libhermes-{}-{target}",
-            env::var("CARGO_PKG_VERSION").unwrap()
-        );
-        if self.memory_instrumentation {
-            name.push_str("-memory-instrumentation");
+    /// Why this configuration has no prebuilt engine, if it has none.
+    /// Prebuilt engines are optimized builds with the default features and,
+    /// on MSVC, the C runtime as a DLL (Rust's default).
+    fn needs_source(&self, msvc: bool) -> Option<&'static str> {
+        if self.debug {
+            Some("the `hermes-debug` feature and HERMES_DEBUG=1")
+        } else if self.memory_instrumentation {
+            Some("the `memory-instrumentation` feature")
+        } else if self.intl {
+            Some("the `intl` feature")
+        } else if msvc && crt_static() {
+            Some("a statically linked C runtime (`+crt-static`)")
+        } else {
+            None
         }
-        if self.intl {
-            name.push_str("-intl");
-        }
-        name
     }
+}
+
+/// The name of the prebuilt engine for `target`, without extension:
+/// `libhermes-<version>-<target>`.
+fn prebuilt_name(target: &str) -> String {
+    format!(
+        "libhermes-{}-{target}",
+        env::var("CARGO_PKG_VERSION").unwrap()
+    )
 }
 
 fn main() {
@@ -157,8 +167,8 @@ fn main() {
     let windows = target_os == "windows";
     let msvc = windows && target_env == "msvc";
 
-    if use_prebuilt(&engine, &hermes_src) {
-        let archive = prebuilt_archive(&manifest_dir, &engine.prebuilt_name(&target));
+    if use_prebuilt(engine.needs_source(msvc), &hermes_src) {
+        let archive = prebuilt_archive(&manifest_dir, &prebuilt_name(&target));
         let dir = extract_prebuilt(&archive, &out_dir);
         println!("cargo:rustc-link-search=native={}", dir.display());
         let mut linked = Vec::new();
@@ -187,7 +197,7 @@ fn main() {
             &out_dir,
         );
         if let Some(package_dir) = env::var_os(ENV_PACKAGE_DIR) {
-            package_prebuilt(&engine, &target, &archives, Path::new(&package_dir));
+            package_prebuilt(&engine, msvc, &target, &archives, Path::new(&package_dir));
         }
     }
 
@@ -238,25 +248,32 @@ fn archive_file(name: &str, msvc: bool) -> String {
 }
 
 /// Whether to use a prebuilt engine rather than build Hermes from source.
+/// `needs_source` says why this configuration has no prebuilt engine.
 ///
 /// By default, a checkout with the Hermes sources (a git dependency, or work
 /// on this repository) builds from source, because a prebuilt engine is made
 /// for a released version and may not match unreleased bindings. The
 /// published crate holds no sources, so it uses a prebuilt engine.
-fn use_prebuilt(engine: &Engine, hermes_src: &Path) -> bool {
+fn use_prebuilt(needs_source: Option<&str>, hermes_src: &Path) -> bool {
     let has_source = hermes_src.join("CMakeLists.txt").exists();
     let prebuilt = if env::var_os(ENV_ARCHIVE).is_some() {
         true
     } else {
         match env_flag(ENV_FROM_SOURCE) {
             Some(from_source) => !from_source,
-            None => !engine.debug && !has_source,
+            None => needs_source.is_none() && !has_source,
         }
     };
-    if prebuilt && engine.debug {
+    if let (true, Some(reason)) = (prebuilt, needs_source) {
         panic!(
-            "prebuilt engines are optimized builds; the `hermes-debug` feature and \
-             HERMES_DEBUG=1 need {ENV_FROM_SOURCE}=1 and the Hermes sources"
+            "prebuilt engines are optimized builds with the default features, so {reason} \
+             needs Hermes built from source. Depend on the git repository, whose `hermes` \
+             submodule holds the sources{}.",
+            if has_source {
+                format!(", and unset {ENV_ARCHIVE} and {ENV_FROM_SOURCE}")
+            } else {
+                String::new()
+            }
         );
     }
     if !prebuilt && !has_source {
@@ -451,11 +468,11 @@ fn build_from_source(
 
 /// For the release workflow: copy the archives of a source build into
 /// `<dir>/<prebuilt name>/`, which `ci/package-prebuilt.sh` strips and packs.
-fn package_prebuilt(engine: &Engine, target: &str, archives: &[PathBuf], dir: &Path) {
-    if engine.debug {
-        panic!("{ENV_PACKAGE_DIR} is set, but Debug engines are not packaged");
+fn package_prebuilt(engine: &Engine, msvc: bool, target: &str, archives: &[PathBuf], dir: &Path) {
+    if let Some(reason) = engine.needs_source(msvc) {
+        panic!("{ENV_PACKAGE_DIR} is set, but engines built for {reason} are not packaged");
     }
-    let dest = dir.join(engine.prebuilt_name(target));
+    let dest = dir.join(prebuilt_name(target));
     if dest.exists() {
         fs::remove_dir_all(&dest).unwrap();
     }
@@ -553,9 +570,17 @@ fn extract_prebuilt(archive: &Path, out_dir: &Path) -> PathBuf {
         fs::remove_dir_all(&dir).unwrap();
     }
     fs::create_dir_all(&dir).unwrap();
+    // The archive is named relative to its directory: GNU tar, which Git for
+    // Windows puts on PATH, reads the colon of a drive letter as a remote host.
     let status = Command::new("tar")
+        .current_dir(
+            archive
+                .parent()
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .unwrap_or(Path::new(".")),
+        )
         .arg("-xzf")
-        .arg(archive)
+        .arg(archive.file_name().unwrap())
         .arg("-C")
         .arg(&dir)
         .status()

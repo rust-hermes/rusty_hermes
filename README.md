@@ -279,11 +279,15 @@ From crates.io, the build downloads a prebuilt Hermes engine (about 5 MB)
 instead of compiling Hermes, so a new project builds in seconds and needs no
 CMake or C++ toolchain beyond the usual linker, only `curl` and `tar`.
 Downloads are checked against SHA-256 checksums published with the crate and
-cached in `~/.cache/rusty_hermes` (`~/Library/Caches/rusty_hermes` on macOS),
-so every project shares one copy. Prebuilt engines exist for
-`x86_64`/`aarch64` Linux (glibc), `x86_64`/`aarch64` macOS and
-`wasm32-wasip3`, with and without the `memory-instrumentation` and (on macOS)
-`intl` features. Other targets, Windows among them, build from source.
+cached in `~/.cache/rusty_hermes` (`~/Library/Caches/rusty_hermes` on macOS,
+`%LOCALAPPDATA%\rusty_hermes` on Windows), so every project shares one copy.
+
+Prebuilt engines exist for `x86_64`/`aarch64` Linux (glibc), Apple silicon
+macOS, `x86_64` Windows (MSVC) and `wasm32-wasip3`, with the default features.
+Other targets (Intel macOS among them), the `memory-instrumentation`, `intl`
+and `hermes-debug` features, and Windows builds with a static C runtime
+(`+crt-static`) need Hermes built from source, through the git dependency
+below.
 
 > rusty_hermes is not on crates.io yet. Until it is, use the git dependency
 > below, which builds Hermes from source.
@@ -336,8 +340,7 @@ winget install Kitware.CMake Ninja-build.Ninja Git.Git
 
 The engine is built on first build (this takes a while) and is always built
 optimized, even in `cargo build` debug profiles. Set `HERMES_DEBUG=1` or
-enable the `hermes-debug` feature for a Debug engine with assertions; there is
-no prebuilt Debug engine. The `intl` feature enables ECMA-402 `Intl` on Apple
+enable the `hermes-debug` feature for a Debug engine with assertions. The `intl` feature enables ECMA-402 `Intl` on Apple
 platforms, which are the only ones Hermes ships a native Intl backend for.
 
 ## WebAssembly

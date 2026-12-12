@@ -32,35 +32,26 @@ env:
   WASI_SDK_VERSION: "34"
 jobs:
   build:
-    name: ${{ matrix.target }} ${{ matrix.features }}
+    name: ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
+      # One engine per target, with the default features: features that
+      # change the engine (`memory-instrumentation`, `intl`, `hermes-debug`)
+      # build from source.
       matrix:
-        target:
-          - x86_64-unknown-linux-gnu
-          - aarch64-unknown-linux-gnu
-          - x86_64-apple-darwin
-          - aarch64-apple-darwin
-          - wasm32-wasip3
-        # Only features that change the engine get their own prebuilt.
-        features: ["", memory-instrumentation, intl, "memory-instrumentation,intl"]
-        exclude:
-          # Intl exists only on Apple platforms.
-          - { target: x86_64-unknown-linux-gnu, features: intl }
-          - { target: x86_64-unknown-linux-gnu, features: "memory-instrumentation,intl" }
-          - { target: aarch64-unknown-linux-gnu, features: intl }
-          - { target: aarch64-unknown-linux-gnu, features: "memory-instrumentation,intl" }
-          - { target: wasm32-wasip3, features: intl }
-          - { target: wasm32-wasip3, features: "memory-instrumentation,intl" }
         include:
           # Linux engines are built on the oldest supported Ubuntu, so that
           # they link against the libstdc++ of older distributions too.
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
-          - { target: x86_64-apple-darwin, os: macos-15-intel }
           - { target: aarch64-apple-darwin, os: macos-15 }
+          - { target: x86_64-pc-windows-msvc, os: windows-2025 }
           - { target: wasm32-wasip3, os: ubuntu-24.04 }
+    defaults:
+      run:
+        # Git Bash on Windows, so every step runs the same commands.
+        shell: bash
     steps:
       - uses: actions/checkout@v5
         with:
@@ -72,6 +63,16 @@ jobs:
       - name: Install build dependencies (macOS)
         if: runner.os == 'macOS'
         run: brew install cmake ninja
+      - name: Install build dependencies (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          choco install ninja --no-progress
+          # llvm-strip removes the debug information that MSVC (/Z7) embeds
+          # in the object files.
+          echo "STRIP=llvm-strip --strip-debug" >> "$GITHUB_ENV"
+      # Puts the MSVC tools that CMake looks up by name (rc, mt, ml64) on PATH.
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
       - name: Install wasi-sdk and wasmtime
         if: matrix.target == 'wasm32-wasip3'
         run: |
@@ -88,7 +89,7 @@ jobs:
           RUSTY_HERMES_PACKAGE_DIR: ${{ github.workspace }}/dist
         run: >
           cargo build -p libhermes-sys --release --verbose
-          --target ${{ matrix.target }} --features "${{ matrix.features }}"
+          --target ${{ matrix.target }}
       - name: Package
         id: package
         run: |
@@ -99,9 +100,12 @@ jobs:
       # tests compile bytecode with the `hermesc` they find in that build;
       # the engine itself is linked from the packed archive.
       - name: Test the prebuilt engine
+        env:
+          # The workspace path is native on every OS, which $PWD is not in
+          # Git Bash on Windows.
+          RUSTY_HERMES_ARCHIVE: ${{ github.workspace }}/dist/${{ steps.package.outputs.name }}.tar.gz
         run: |
-          export RUSTY_HERMES_ARCHIVE="$PWD/dist/${{ steps.package.outputs.name }}.tar.gz"
-          cargo test -p rusty_hermes --release --target ${{ matrix.target }} --features "${{ matrix.features }}"
+          cargo test -p rusty_hermes --release --target ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.package.outputs.name }}
