@@ -1,11 +1,11 @@
 use std::any::Any;
 use std::ffi::c_void;
-use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
 use std::rc::Rc;
 
 use libhermes_sys::*;
 
+use crate::callback;
 use crate::convert::into_js_checked;
 use crate::error::{Error, Result, check_error};
 use crate::propnameid::PropNameId;
@@ -53,23 +53,9 @@ unsafe extern "C" fn host_get_trampoline(
     user_data: *mut c_void,
 ) -> HermesValue {
     let host = unsafe { &**(user_data as *const BoxedHost) };
-    let rt_ref = unsafe { Runtime::borrow_raw(rt) };
-    let name = ManuallyDrop::new(PropNameId {
-        pv: name as *mut c_void,
-        rt: &rt_ref,
-    });
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| host.get(&rt_ref, &name))) {
-        Ok(Ok(v)) => match same_runtime(&rt_ref, v.rt) {
-            Ok(()) => v.into_raw(),
-            // Release a value of another runtime there and report the error.
-            Err(e) => {
-                drop(v);
-                unsafe { crate::__private::throw_error(rt, &e) }
-            }
-        },
-        Ok(Err(e)) => unsafe { crate::__private::throw_error(rt, &e) },
-        Err(p) => unsafe { crate::__private::throw_panic(rt, p) },
-    }
+    let rt = unsafe { Runtime::borrow_raw(rt) };
+    let name = unsafe { callback::borrow_prop_name(&rt, name) };
+    unsafe { callback::guard(&rt, || host.get(&rt, &name)) }
 }
 
 unsafe extern "C" fn host_set_trampoline(
@@ -79,26 +65,10 @@ unsafe extern "C" fn host_set_trampoline(
     user_data: *mut c_void,
 ) {
     let host = unsafe { &**(user_data as *const BoxedHost) };
-    let rt_ref = unsafe { Runtime::borrow_raw(rt) };
-    let name = ManuallyDrop::new(PropNameId {
-        pv: name as *mut c_void,
-        rt: &rt_ref,
-    });
-    let value = ManuallyDrop::new(Value {
-        raw: unsafe { *value },
-        rt: &rt_ref,
-    });
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        host.set(&rt_ref, &name, &value)
-    })) {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => unsafe {
-            crate::__private::throw_error(rt, &e);
-        },
-        Err(p) => unsafe {
-            crate::__private::throw_panic(rt, p);
-        },
-    }
+    let rt = unsafe { Runtime::borrow_raw(rt) };
+    let name = unsafe { callback::borrow_prop_name(&rt, name) };
+    let value = unsafe { callback::borrow_value(&rt, *value) };
+    unsafe { callback::guard(&rt, || host.set(&rt, &name, &value)) }
 }
 
 unsafe extern "C" fn host_names_trampoline(
@@ -107,40 +77,8 @@ unsafe extern "C" fn host_names_trampoline(
     user_data: *mut c_void,
 ) -> *mut *mut c_void {
     let host = unsafe { &**(user_data as *const BoxedHost) };
-    let rt_ref = unsafe { Runtime::borrow_raw(rt) };
-    unsafe { *out_count = 0 };
-    let names = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        host.property_names(&rt_ref)
-    })) {
-        Ok(Ok(names)) => names,
-        Ok(Err(e)) => {
-            unsafe { crate::__private::throw_error(rt, &e) };
-            return std::ptr::null_mut();
-        }
-        Err(p) => {
-            unsafe { crate::__private::throw_panic(rt, p) };
-            return std::ptr::null_mut();
-        }
-    };
-    if let Some(err) = names.iter().find_map(|n| same_runtime(&rt_ref, n.rt).err()) {
-        // Release every name on its own runtime before reporting.
-        drop(names);
-        unsafe { crate::__private::throw_error(rt, &err) };
-        return std::ptr::null_mut();
-    }
-    if names.is_empty() {
-        return std::ptr::null_mut();
-    }
-    let array = unsafe { hermes__Alloc(names.len() * std::mem::size_of::<*mut c_void>()) }
-        as *mut *mut c_void;
-    if array.is_null() {
-        unsafe { crate::__private::throw_error(rt, &Error::RuntimeError("out of memory".into())) };
-        return std::ptr::null_mut();
-    }
-    let count = names.len();
-    for (i, name) in names.into_iter().enumerate() {
-        unsafe { *array.add(i) = name.into_raw() };
-    }
+    let rt = unsafe { Runtime::borrow_raw(rt) };
+    let (array, count) = unsafe { callback::guard(&rt, || host.property_names(&rt)) };
     unsafe { *out_count = count };
     array
 }

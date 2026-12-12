@@ -66,7 +66,52 @@ space in the value namespace, so the op's name can still be used for local
 variables and parameters. Call the op from Rust with `divide::call(..)`;
 inside its own body, a recursive op can call itself by name. Raw identifiers
 lose their `r#` prefix in JS (`fn r#type` is registered as `type`).
-`unsafe`, `const`, `async`, `extern` and generic functions are rejected.
+`unsafe`, `const`, `async`, `extern` and type- or const-generic functions are
+rejected.
+
+Ops can also work with JavaScript handles. Declare one lifetime parameter for
+the runtime and use it in handle arguments (`Value`, `Object`, `Function`,
+`Array`, `JsString`, ...) and return values. Two kinds of parameters take no
+JavaScript argument and may appear anywhere in the list: `&Runtime` receives
+the runtime the op is called on, and `This<T>` the call's `this`, converted to
+`T` like any argument (`This<Value<'rt>>` accepts any receiver,
+`This<Object<'rt>>` throws a `TypeError` without an object receiver). The op's
+`length` counts only the JavaScript arguments.
+
+```rust
+use rusty_hermes::{Function, Object, Result, Runtime, This, Value, hermes_op};
+
+#[hermes_op]
+fn apply<'rt>(f: Function<'rt>, x: f64) -> Result<Value<'rt>> {
+    f.call(&[Value::from_number(f.runtime(), x)])
+}
+
+#[hermes_op]
+fn point<'rt>(rt: &'rt Runtime, x: f64, y: f64) -> Result<Object<'rt>> {
+    let p = Object::new(rt);
+    p.set("x", x)?;
+    p.set("y", y)?;
+    Ok(p)
+}
+
+#[hermes_op]
+fn norm<'rt>(this: This<Object<'rt>>) -> Result<f64> {
+    let x = this.get("x")?.as_number().unwrap_or(0.0);
+    let y = this.get("y")?.as_number().unwrap_or(0.0);
+    Ok(x.hypot(y))
+}
+
+let rt = Runtime::new().unwrap();
+apply::register(&rt).unwrap();
+point::register(&rt).unwrap();
+norm::register(&rt).unwrap();
+assert_eq!(rt.eval("apply(x => x + 1, 41)").unwrap().as_number(), Some(42.0));
+assert_eq!(rt.eval("norm.call(point(3, 4))").unwrap().as_number(), Some(5.0));
+assert_eq!(rt.eval("point.length").unwrap().as_number(), Some(2.0));
+```
+
+Like closures, an op that returns a handle of another runtime throws an error
+instead.
 
 ## Closures and host objects
 
