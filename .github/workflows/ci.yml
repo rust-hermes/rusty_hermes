@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2025]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -41,6 +41,12 @@ jobs:
       - name: Install build dependencies (macOS)
         if: runner.os == 'macOS'
         run: brew install cmake ninja
+      - name: Install build dependencies (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ninja --no-progress
+      # Puts the MSVC tools that CMake looks up by name (rc, mt, ml64) on PATH.
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
       - uses: mozilla-actions/sccache-action@v0.0.9
       - name: Build
         run: cargo build --workspace --all-targets --verbose
