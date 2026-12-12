@@ -263,6 +263,8 @@ void record_current_exception(HermesRt* hrt);
 // catch block, like record_current_exception.
 void record_create_exception();
 // Forget the reason recorded on this thread.
+// Records `reason` as why runtime creation failed on this thread.
+void set_create_error(const char* reason) noexcept;
 void clear_create_error() noexcept;
 // The reason recorded on this thread, in a buffer the caller frees with
 // hermes__Free, or NULL if there is none; then forget it.

@@ -273,11 +273,46 @@ HermesRt* hermes__Runtime__New(void) {
   }
 }
 
+} // extern "C"
+
+// The binding's own checks on the configuration. They report without
+// throwing: on macOS, a std::invalid_argument thrown here was not matched by
+// `catch (const std::exception&)`, so the reason was lost.
+static const char* invalid_config_reason(const HermesRuntimeConfig* cfg) {
+  switch (cfg->gc_should_release_unused) {
+    case HermesReleaseUnused_None:
+    case HermesReleaseUnused_Old:
+    case HermesReleaseUnused_YoungOnFull:
+    case HermesReleaseUnused_YoungAlways:
+      break;
+    default:
+      return "invalid gc_should_release_unused";
+  }
+  switch (cfg->compilation_mode) {
+    case HermesCompilationMode_Smart:
+    case HermesCompilationMode_ForceEager:
+    case HermesCompilationMode_ForceLazy:
+      break;
+    default:
+      return "invalid compilation_mode";
+  }
+  return nullptr;
+}
+
+extern "C" {
+
 HermesRt* hermes__Runtime__NewWithConfig(const HermesRuntimeConfig* cfg) {
+  hermes_binding::clear_create_error();
+  if (const char* reason = invalid_config_reason(cfg)) {
+    hermes_binding::set_create_error(reason);
+    if (cfg->gc_tripwire_finalizer) {
+      cfg->gc_tripwire_finalizer(cfg->gc_tripwire_user_data);
+    }
+    return nullptr;
+  }
   // Take ownership of the tripwire state first, so it is finalized on every
   // path out of this function.
   std::shared_ptr<TripwireHolder> tripwire;
-  hermes_binding::clear_create_error();
   try {
     if (cfg->gc_tripwire_callback) {
       tripwire = std::make_shared<TripwireHolder>(

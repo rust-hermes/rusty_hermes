@@ -125,6 +125,10 @@ void record_create_exception() {
   }
 }
 
+void set_create_error(const char* reason) noexcept {
+  store_create_error(reason, nullptr);
+}
+
 void clear_create_error() noexcept {
   t_create_error.clear();
   t_has_create_error = false;
