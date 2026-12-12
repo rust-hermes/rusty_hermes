@@ -493,13 +493,16 @@ mod handle_ops {
     }
 
     thread_local! {
-        static OTHER: &'static Runtime = Box::leak(Box::new(Runtime::new().unwrap()));
+        /// The runtime `foreign` takes its object from, set by the test.
+        pub static OTHER: std::cell::Cell<Option<&'static Runtime>> =
+            const { std::cell::Cell::new(None) };
     }
 
     /// Returns an object of another runtime: the shared wrapper rejects it.
     #[hermes_op]
     pub fn foreign<'rt>(_rt: &'rt Runtime) -> Value<'rt> {
-        OTHER.with(|other| Object::new(other).unwrap().into())
+        let other = OTHER.get().expect("the test sets OTHER");
+        Object::new(other).unwrap().into()
     }
 }
 
@@ -571,13 +574,22 @@ fn hermes_op_runtime_and_this() {
 
 #[test]
 fn hermes_op_returning_a_foreign_value_throws() {
-    let rt = Runtime::new().unwrap();
-    handle_ops::foreign::register(&rt).unwrap();
-    let message = rt
-        .eval("try { foreign(); 'no error' } catch (e) { String(e.message) }")
-        .unwrap()
-        .to_rust_string()
-        .unwrap();
-    assert!(message.contains("different runtime"), "{message}");
-    assert_eq!(rt.eval("1 + 1").unwrap().as_number(), Some(2.0));
+    // A second runtime for `foreign`, freed again at the end of the test.
+    let other: &'static Runtime = Box::leak(Box::new(Runtime::new().unwrap()));
+    handle_ops::OTHER.set(Some(other));
+    {
+        let rt = Runtime::new().unwrap();
+        handle_ops::foreign::register(&rt).unwrap();
+        let message = rt
+            .eval("try { foreign(); 'no error' } catch (e) { String(e.message) }")
+            .unwrap()
+            .to_rust_string()
+            .unwrap();
+        assert!(message.contains("different runtime"), "{message}");
+        assert_eq!(rt.eval("1 + 1").unwrap().as_number(), Some(2.0));
+    }
+    handle_ops::OTHER.set(None);
+    // SAFETY: `other` came from `Box::leak` above, and `rt` and its
+    // functions, the only users, are gone.
+    drop(unsafe { Box::from_raw(std::ptr::from_ref(other).cast_mut()) });
 }

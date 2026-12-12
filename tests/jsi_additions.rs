@@ -9,6 +9,21 @@ use rusty_hermes::{
     Uint8Array, Value, hermes_op,
 };
 
+/// Addresses of allocations a test leaks on purpose. A global keeps them
+/// reachable, so LeakSanitizer (the AddressSanitizer CI job) does not report
+/// them as lost.
+static KEEP_ALIVE: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
+/// Leak `value` for the rest of the test process.
+fn keep_alive<T>(value: T) -> &'static mut T {
+    let leaked = Box::leak(Box::new(value));
+    KEEP_ALIVE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(std::ptr::from_mut(leaked) as usize);
+    leaked
+}
+
 // -- errors -------------------------------------------------------------------
 
 #[test]
@@ -946,11 +961,11 @@ struct Counted {
 
 impl Counted {
     fn new(bytes: &[u8]) -> Self {
-        let bytes = Box::leak(bytes.to_vec().into_boxed_slice());
+        let bytes = &mut keep_alive(bytes.to_vec().into_boxed_slice())[..];
         Counted {
             data: bytes.as_mut_ptr(),
             len: bytes.len(),
-            calls: Box::leak(Box::new(AtomicUsize::new(0))),
+            calls: keep_alive(AtomicUsize::new(0)),
         }
     }
 
