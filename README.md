@@ -250,8 +250,9 @@ instance.
 - `ArrayBuffer` bytes are copied in and out with `read`, `write` and `to_vec`.
   In-place access is `[Cell<u8>]`, because JavaScript may write to the bytes
   while the runtime runs: safely through a `MutableBuffer`, which keeps the
-  memory alive, or through the `unsafe` `ArrayBuffer::data`, which JavaScript
-  can invalidate by detaching the buffer.
+  memory alive, or through the `unsafe` `ArrayBuffer::data`, which detaching
+  the buffer invalidates (`ArrayBuffer::detach` and `ArrayBuffer::transfer`
+  from Rust, `transfer()` from JavaScript).
 - Integer conversions are exact. `FromJs` for an integer type fails with a
   `RangeError` unless the number is an integer in range (`i64` and `u64` also
   accept a BigInt that fits), and `IntoJs` for 64-bit integers fails for

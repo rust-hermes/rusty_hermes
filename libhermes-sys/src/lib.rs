@@ -1188,6 +1188,14 @@ unsafe extern "C" {
         out_detached: *mut bool,
     ) -> bool;
 
+    /// Detach the ArrayBuffer (ECMAScript DetachArrayBuffer). Does nothing if
+    /// it is already detached.
+    pub fn hermes__ArrayBuffer__Detach(rt: *mut HermesRt, buf: *const c_void) -> bool;
+
+    /// Move the bytes of the ArrayBuffer into a new one and detach it (JS
+    /// `buf.transfer()`). Returns the new ArrayBuffer, or null on failure.
+    pub fn hermes__ArrayBuffer__Transfer(rt: *mut HermesRt, buf: *const c_void) -> *mut c_void;
+
     /// Returns the MutableBuffer backing an external ArrayBuffer, or null.
     pub fn hermes__ArrayBuffer__TryGetMutableBuffer(
         rt: *mut HermesRt,

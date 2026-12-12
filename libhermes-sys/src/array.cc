@@ -191,6 +191,30 @@ bool hermes__ArrayBuffer__IsDetached(
   });
 }
 
+// Both go through the engine's `ArrayBuffer.prototype.transfer`, which is
+// ArrayBufferCopyAndDetach: it makes a new buffer with a copy of the bytes
+// and detaches the source, which frees its data block (or releases the
+// external memory). Nothing in it is observable from JavaScript: the new
+// buffer gets the intrinsic prototype, and a number length is not coerced.
+
+bool hermes__ArrayBuffer__Detach(HermesRt* hrt, const void* buf) {
+  return guard(hrt, buf, [&](jsi::ArrayBuffer& ab) {
+    // DetachArrayBuffer of a detached buffer does nothing.
+    if (ab.detached(rt(hrt))) return true;
+    // A new length of 0 copies nothing; the empty buffer is dropped.
+    hrt->array_buffer_transfer->callWithThis(rt(hrt), ab, jsi::Value(0));
+    return true;
+  });
+}
+
+void* hermes__ArrayBuffer__Transfer(HermesRt* hrt, const void* buf) {
+  return guard(hrt, buf, [&](jsi::ArrayBuffer& ab) {
+    // Throws a TypeError if `ab` is detached.
+    jsi::Value moved = hrt->array_buffer_transfer->callWithThis(rt(hrt), ab);
+    return steal_pointer(moved.getObject(rt(hrt)).getArrayBuffer(rt(hrt)));
+  });
+}
+
 HermesMutableBuffer* hermes__ArrayBuffer__TryGetMutableBuffer(
     HermesRt* hrt,
     const void* buf) {

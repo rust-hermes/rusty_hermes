@@ -103,6 +103,7 @@ HermesRt::~HermesRt() {
   delete last_exception;
   last_exception = nullptr;
   object_keys.reset();
+  array_buffer_transfer.reset();
   // Destroy the runtime before the event loop control it points to. This is
   // also when the runtime data deleters run.
   deleting = true;
@@ -259,6 +260,11 @@ static HermesRt* finish_new_runtime(
       r.global()
           .getPropertyAsObject(r, "Object")
           .getPropertyAsFunction(r, "keys"));
+  hrt->array_buffer_transfer = std::make_unique<jsi::Function>(
+      r.global()
+          .getPropertyAsObject(r, "ArrayBuffer")
+          .getPropertyAsObject(r, "prototype")
+          .getPropertyAsFunction(r, "transfer"));
   return hrt.release();
 }
 

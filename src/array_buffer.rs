@@ -195,6 +195,44 @@ impl<'rt> ArrayBuffer<'rt> {
         Ok(detached)
     }
 
+    /// Detach the buffer, as the ECMAScript `DetachArrayBuffer` operation
+    /// does: its size becomes 0, every view on it (typed arrays, `DataView`s)
+    /// sees no bytes, and JavaScript can no longer read or write its memory.
+    ///
+    /// The engine releases the memory: for a buffer of its own it frees it,
+    /// and for one made with [`from_vec`](Self::from_vec),
+    /// [`from_boxed`](Self::from_boxed) or
+    /// [`from_raw_parts`](Self::from_raw_parts) it lets go of it, so the
+    /// finalizer runs once no [`MutableBuffer`] holds it either.
+    ///
+    /// This is what transferring a buffer needs (`structuredClone` with a
+    /// transfer list, BYOB reads of a stream): take or copy the bytes first,
+    /// then detach the source. [`transfer`](Self::transfer) does both.
+    ///
+    /// Detaching a buffer that is already detached does nothing.
+    pub fn detach(&self) -> Result<()> {
+        crate::error::check_ok(
+            self.rt.raw,
+            unsafe { hermes__ArrayBuffer__Detach(self.rt.raw, self.pv) },
+            "ArrayBuffer::detach",
+        )
+    }
+
+    /// Move the bytes into a new `ArrayBuffer` and detach this one, as
+    /// `ArrayBuffer.prototype.transfer()` does.
+    ///
+    /// The new buffer belongs to the engine: Hermes copies the bytes into it,
+    /// then releases this buffer's memory as [`detach`](Self::detach) does.
+    ///
+    /// Fails with a `TypeError` if this buffer is already detached.
+    pub fn transfer(&self) -> Result<ArrayBuffer<'rt>> {
+        let pv = unsafe { hermes__ArrayBuffer__Transfer(self.rt.raw, self.pv) };
+        Ok(ArrayBuffer {
+            pv: handle_result(self.rt, pv, "ArrayBuffer::transfer")?,
+            rt: self.rt,
+        })
+    }
+
     /// Get the [`MutableBuffer`] backing this ArrayBuffer, if it has one.
     ///
     /// Only buffers created from native memory (with [`ArrayBuffer::new`],
@@ -223,6 +261,7 @@ impl<'rt> ArrayBuffer<'rt> {
     /// The slice points into storage the engine frees when the buffer is
     /// detached, and nothing ties the two together. While the slice is in
     /// use, nothing may detach or transfer this buffer: no
+    /// [`detach`](Self::detach) or [`transfer`](Self::transfer), no
     /// `ArrayBuffer.prototype.transfer`, no structured-clone transfer, no
     /// `HermesInternal.detachArrayBuffer`. In practice, do not run JavaScript
     /// you do not control (evaluating code, calling functions, getters,

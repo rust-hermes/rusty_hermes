@@ -420,3 +420,131 @@ fn external_buffer_is_finalized_once_after_detach() {
     assert_eq!(transferred.calls(), 1);
     assert_eq!(detached.calls(), 1);
 }
+
+// -- ArrayBuffer::detach / ArrayBuffer::transfer ------------------------------
+
+/// `detach` works on buffers made by the engine and by native code, empties
+/// every view on them, and does nothing the second time.
+#[test]
+fn array_buffer_detach() {
+    let rt = Runtime::new().unwrap();
+    let native = ArrayBuffer::new(&rt, 4).unwrap();
+    native.write(0, &[1, 2, 3, 4]).unwrap();
+    rt.global().set("native", &native).unwrap();
+    let script = rt
+        .eval("globalThis.view = new Uint8Array([7, 8, 9]); view.buffer")
+        .unwrap()
+        .into_array_buffer()
+        .unwrap();
+
+    for buf in [&native, &script] {
+        assert!(!buf.is_detached().unwrap());
+        buf.detach().unwrap();
+        assert!(buf.is_detached().unwrap());
+        assert_eq!(buf.size(), 0);
+        assert!(buf.to_vec().is_empty());
+        assert!(buf.try_get_mutable_buffer().unwrap().is_none());
+        // Detaching again is not an error.
+        buf.detach().unwrap();
+        assert!(buf.is_detached().unwrap());
+    }
+    assert_eq!(
+        rt.eval("native.detached && native.byteLength === 0 && view.length === 0")
+            .unwrap()
+            .as_bool(),
+        Some(true)
+    );
+    assert!(Uint8Array::with_buffer(&rt, &native, 0, 0).is_err());
+    // JavaScript sees the buffer as detached too.
+    assert!(rt.eval("native.transfer()").is_err());
+}
+
+/// Neither detaching nor transferring depends on what JavaScript has done to
+/// `ArrayBuffer.prototype.transfer` since the runtime was created.
+#[test]
+fn array_buffer_detach_ignores_tampered_globals() {
+    let rt = Runtime::new().unwrap();
+    rt.eval(
+        "ArrayBuffer.prototype.transfer = function () { throw new Error('tampered'); };
+         delete ArrayBuffer.prototype.transferToFixedLength;
+         globalThis.ArrayBuffer = undefined;",
+    )
+    .unwrap();
+    let a = ArrayBuffer::new(&rt, 2).unwrap();
+    a.write(0, &[3, 4]).unwrap();
+    let moved = a.transfer().unwrap();
+    assert!(a.is_detached().unwrap());
+    assert_eq!(moved.to_vec(), [3, 4]);
+    moved.detach().unwrap();
+    assert!(moved.is_detached().unwrap());
+}
+
+/// `transfer` moves the bytes into a new buffer of the engine's own and
+/// detaches the source; it fails, without poisoning the runtime, for a buffer
+/// that is already detached.
+#[test]
+fn array_buffer_transfer() {
+    let rt = Runtime::new().unwrap();
+    let source = ArrayBuffer::from_vec(&rt, vec![1, 2, 3]).unwrap();
+    let moved = source.transfer().unwrap();
+    assert!(source.is_detached().unwrap());
+    assert_eq!(source.size(), 0);
+    assert!(!moved.is_detached().unwrap());
+    assert_eq!(moved.to_vec(), [1, 2, 3]);
+    assert!(moved.try_get_mutable_buffer().unwrap().is_none());
+    moved.write(0, &[9]).unwrap();
+    assert_eq!(moved.to_vec(), [9, 2, 3]);
+
+    match source.transfer() {
+        Err(rusty_hermes::Error::JsException { name, .. }) => {
+            assert_eq!(name.as_deref(), Some("TypeError"));
+        }
+        other => panic!("expected a TypeError, got {other:?}"),
+    }
+    let _ = rt.take_last_exception();
+    assert_eq!(rt.eval("1 + 1").unwrap().as_number(), Some(2.0));
+
+    // An empty buffer transfers to an empty one.
+    let empty = ArrayBuffer::new(&rt, 0).unwrap();
+    let moved_empty = empty.transfer().unwrap();
+    assert!(empty.is_detached().unwrap());
+    assert_eq!(moved_empty.size(), 0);
+    assert!(!moved_empty.is_detached().unwrap());
+}
+
+/// Detaching from Rust lets go of caller-owned memory: the finalizer runs
+/// once, after the last `MutableBuffer` is dropped.
+#[test]
+fn external_buffer_is_finalized_once_after_rust_detach() {
+    let rt = Runtime::new().unwrap();
+    let detached = Counted::new(&[1, 2]);
+    let transferred = Counted::new(&[3, 4]);
+    let held = Counted::new(&[5, 6]);
+
+    let a = detached.wrap(&rt);
+    a.detach().unwrap();
+    detached.collect(&rt);
+    assert_eq!(detached.calls(), 1);
+
+    let b = transferred.wrap(&rt);
+    let moved = b.transfer().unwrap();
+    transferred.collect(&rt);
+    assert_eq!(transferred.calls(), 1);
+    assert_eq!(moved.to_vec(), [3, 4]);
+
+    let c = held.wrap(&rt);
+    let memory = c.try_get_mutable_buffer().unwrap().unwrap();
+    c.detach().unwrap();
+    rt.collect_garbage("test").unwrap();
+    assert_eq!(held.calls(), 0);
+    assert_eq!(memory.to_vec(), [5, 6]);
+    drop(memory);
+    held.collect(&rt);
+    assert_eq!(held.calls(), 1);
+
+    drop((a, b, c, moved));
+    drop(rt);
+    assert_eq!(detached.calls(), 1);
+    assert_eq!(transferred.calls(), 1);
+    assert_eq!(held.calls(), 1);
+}

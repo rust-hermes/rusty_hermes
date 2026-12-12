@@ -209,6 +209,11 @@ struct HermesRt {
   // cannot change what hermes__Object__GetOwnKeys does.
   std::unique_ptr<jsi::Function> object_keys;
 
+  // The engine's own `ArrayBuffer.prototype.transfer`, captured with
+  // `object_keys` for the same reason. hermes__ArrayBuffer__Detach and
+  // hermes__ArrayBuffer__Transfer call it.
+  std::unique_ptr<jsi::Function> array_buffer_transfer;
+
   bool hasPendingError() const {
     return pending_js_error != nullptr || pending_error_message != nullptr;
   }

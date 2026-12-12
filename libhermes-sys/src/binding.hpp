@@ -1019,6 +1019,16 @@ bool hermes__ArrayBuffer__IsDetached(
     const void* buf,
     bool* out_detached);
 
+// Detach the ArrayBuffer (ECMAScript DetachArrayBuffer): its size becomes 0
+// and its memory is released, or for external memory, its finalizer runs once
+// no HermesMutableBuffer holds it. Does nothing if it is already detached.
+bool hermes__ArrayBuffer__Detach(HermesRt* rt, const void* buf);
+
+// Move the bytes of the ArrayBuffer into a new one and detach it (JS
+// `buf.transfer()`). Returns the new ArrayBuffer, or null on failure, which
+// includes a TypeError if `buf` is already detached.
+void* hermes__ArrayBuffer__Transfer(HermesRt* rt, const void* buf);
+
 // Returns the MutableBuffer backing an external ArrayBuffer, or null if the
 // ArrayBuffer is not backed by one (or is detached).
 HermesMutableBuffer* hermes__ArrayBuffer__TryGetMutableBuffer(
