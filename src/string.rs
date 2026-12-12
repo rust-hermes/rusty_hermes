@@ -399,21 +399,27 @@ impl<'rt> JsString<'rt> {
     /// the UTF-8 byte length.
     pub fn length(&self) -> Result<usize> {
         let mut len = 0;
-        if !unsafe { hermes__String__Length(self.rt.raw, self.pv, &mut len) } {
-            check_error(self.rt.raw)?;
-        }
+        crate::error::check_ok(
+            self.rt.raw,
+            unsafe { hermes__String__Length(self.rt.raw, self.pv, &mut len) },
+            "length",
+        )?;
         Ok(len)
     }
 
     /// JS `===`. Strings from different runtimes are never equal.
     pub fn strict_equals(&self, other: &JsString<'rt>) -> bool {
         std::ptr::eq(self.rt.raw, other.rt.raw)
-            && unsafe { hermes__String__StrictEquals(self.rt.raw, self.pv, other.pv) }
+            && crate::error::clear_pending(self.rt.raw, unsafe {
+                hermes__String__StrictEquals(self.rt.raw, self.pv, other.pv)
+            })
     }
 
     /// Get the unique ID for this string (Hermes-specific).
     pub fn unique_id(&self) -> u64 {
-        unsafe { hermes__String__GetUniqueID(self.rt.raw, self.pv) }
+        crate::error::clear_pending(self.rt.raw, unsafe {
+            hermes__String__GetUniqueID(self.rt.raw, self.pv)
+        })
     }
 }
 

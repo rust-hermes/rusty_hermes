@@ -407,10 +407,19 @@ unsafe extern "C" {
     pub fn hermes__Runtime__HasPendingErrorValue(rt: *const HermesRt) -> bool;
     /// Returns the pending thrown JS value (owned), or undefined.
     pub fn hermes__Runtime__GetAndClearError(rt: *mut HermesRt) -> HermesValue;
-    /// Returns an allocated C string the caller must `hermes__Free`, or null.
-    pub fn hermes__Runtime__GetAndClearErrorMessage(rt: *mut HermesRt) -> *mut c_char;
-    /// Returns an allocated C string the caller must `hermes__Free`, or null.
-    pub fn hermes__Runtime__GetAndClearErrorStack(rt: *mut HermesRt) -> *mut c_char;
+    /// Returns an allocated buffer the caller must `hermes__Free`, or null.
+    /// The buffer is NUL-terminated but may contain NULs; its length in bytes
+    /// is written to `out_len` when that is non-null (0 if there is none).
+    pub fn hermes__Runtime__GetAndClearErrorMessage(
+        rt: *mut HermesRt,
+        out_len: *mut usize,
+    ) -> *mut c_char;
+    /// Returns an allocated buffer the caller must `hermes__Free`, or null.
+    /// Its length is written to `out_len` as for the message.
+    pub fn hermes__Runtime__GetAndClearErrorStack(
+        rt: *mut HermesRt,
+        out_len: *mut usize,
+    ) -> *mut c_char;
 
     /// Set a pending error message on the runtime (copied).
     pub fn hermes__Runtime__SetPendingErrorMessage(rt: *mut HermesRt, msg: *const u8, len: usize);

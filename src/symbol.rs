@@ -25,12 +25,16 @@ impl<'rt> Symbol<'rt> {
     /// JS `===`. Symbols from different runtimes are never equal.
     pub fn strict_equals(&self, other: &Symbol<'rt>) -> bool {
         std::ptr::eq(self.rt.raw, other.rt.raw)
-            && unsafe { hermes__Symbol__StrictEquals(self.rt.raw, self.pv, other.pv) }
+            && crate::error::clear_pending(self.rt.raw, unsafe {
+                hermes__Symbol__StrictEquals(self.rt.raw, self.pv, other.pv)
+            })
     }
 
     /// Get the unique ID for this symbol (Hermes-specific).
     pub fn unique_id(&self) -> u64 {
-        unsafe { hermes__Symbol__GetUniqueID(self.rt.raw, self.pv) }
+        crate::error::clear_pending(self.rt.raw, unsafe {
+            hermes__Symbol__GetUniqueID(self.rt.raw, self.pv)
+        })
     }
 }
 

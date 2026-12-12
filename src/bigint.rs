@@ -38,21 +38,29 @@ impl<'rt> BigInt<'rt> {
     }
 
     pub fn is_i64(&self) -> bool {
-        unsafe { hermes__BigInt__IsInt64(self.rt.raw, self.pv) }
+        crate::error::clear_pending(self.rt.raw, unsafe {
+            hermes__BigInt__IsInt64(self.rt.raw, self.pv)
+        })
     }
 
     pub fn is_u64(&self) -> bool {
-        unsafe { hermes__BigInt__IsUint64(self.rt.raw, self.pv) }
+        crate::error::clear_pending(self.rt.raw, unsafe {
+            hermes__BigInt__IsUint64(self.rt.raw, self.pv)
+        })
     }
 
     /// Truncate to a `u64`. Use [`is_u64`](Self::is_u64) to check lossless-ness.
     pub fn truncate_to_u64(&self) -> u64 {
-        unsafe { hermes__BigInt__Truncate(self.rt.raw, self.pv) }
+        crate::error::clear_pending(self.rt.raw, unsafe {
+            hermes__BigInt__Truncate(self.rt.raw, self.pv)
+        })
     }
 
     /// Get the `i64` value. Use [`is_i64`](Self::is_i64) to check lossless-ness.
     pub fn truncate_to_i64(&self) -> i64 {
-        unsafe { hermes__BigInt__GetInt64(self.rt.raw, self.pv) }
+        crate::error::clear_pending(self.rt.raw, unsafe {
+            hermes__BigInt__GetInt64(self.rt.raw, self.pv)
+        })
     }
 
     /// Get the value as a `u64`, failing with a `RangeError` if it does not
@@ -98,12 +106,16 @@ impl<'rt> BigInt<'rt> {
     /// runtimes are never equal.
     pub fn strict_equals(&self, other: &BigInt<'rt>) -> bool {
         std::ptr::eq(self.rt.raw, other.rt.raw)
-            && unsafe { hermes__BigInt__StrictEquals(self.rt.raw, self.pv, other.pv) }
+            && crate::error::clear_pending(self.rt.raw, unsafe {
+                hermes__BigInt__StrictEquals(self.rt.raw, self.pv, other.pv)
+            })
     }
 
     /// Get the unique ID for this BigInt (Hermes-specific).
     pub fn unique_id(&self) -> u64 {
-        unsafe { hermes__BigInt__GetUniqueID(self.rt.raw, self.pv) }
+        crate::error::clear_pending(self.rt.raw, unsafe {
+            hermes__BigInt__GetUniqueID(self.rt.raw, self.pv)
+        })
     }
 }
 

@@ -1,7 +1,7 @@
 use libhermes_sys::*;
 
 use crate::Runtime;
-use crate::error::{Result, check_error};
+use crate::error::Result;
 
 /// Lets the runtime schedule work on the embedder's event loop (mirrors JSI's
 /// `IEventLoopControl`).
@@ -52,9 +52,11 @@ impl Task {
     /// Fails if `rt` is not the runtime that scheduled the task, or if called
     /// from inside [`EventLoopControl::schedule_task`].
     pub fn run(self, rt: &Runtime) -> Result<()> {
-        if !unsafe { hermes__Task__Run(rt.raw, self.raw) } {
-            check_error(rt.raw)?;
-        }
+        crate::error::check_ok(
+            rt.raw,
+            unsafe { hermes__Task__Run(rt.raw, self.raw) },
+            "run",
+        )?;
         Ok(())
     }
 }
@@ -127,9 +129,7 @@ impl Runtime {
                 Some(finalize_trampoline),
             )
         };
-        if !ok {
-            check_error(self.raw)?;
-        }
+        crate::error::check_ok(self.raw, ok, "set_event_loop_control")?;
         Ok(())
     }
 

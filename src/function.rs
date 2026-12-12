@@ -241,7 +241,9 @@ impl<'rt> Function<'rt> {
     }
 
     pub fn is_host_function(&self) -> bool {
-        unsafe { hermes__Function__IsHostFunction(self.rt.raw, self.pv) }
+        crate::error::clear_pending(self.rt.raw, unsafe {
+            hermes__Function__IsHostFunction(self.rt.raw, self.pv)
+        })
     }
 
     /// Borrow the Rust closure behind this function, if it was created with
@@ -270,9 +272,9 @@ impl<'rt> Function<'rt> {
     /// assert_eq!(v.as_number(), Some(42.0));
     /// ```
     pub fn host_fn(&self) -> Option<&HostFn> {
-        let data = unsafe {
+        let data = crate::error::clear_pending(self.rt.raw, unsafe {
             hermes__Function__GetHostFunctionDataIf(self.rt.raw, self.pv, closure_trampoline)
-        };
+        });
         if data.is_null() {
             return None;
         }
@@ -295,7 +297,9 @@ impl<'rt> Function<'rt> {
     /// [`from_closure`](Self::from_closure) it points at crate-internal
     /// state; use [`host_fn`](Self::host_fn) instead.
     pub fn host_function_data(&self) -> Option<NonNull<c_void>> {
-        NonNull::new(unsafe { hermes__Function__GetHostFunctionData(self.rt.raw, self.pv) })
+        NonNull::new(crate::error::clear_pending(self.rt.raw, unsafe {
+            hermes__Function__GetHostFunctionData(self.rt.raw, self.pv)
+        }))
     }
 }
 
