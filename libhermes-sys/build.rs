@@ -59,6 +59,8 @@ fn main() {
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_vendor = env::var("CARGO_CFG_TARGET_VENDOR").unwrap_or_default();
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    let windows = target_os == "windows";
+    let msvc = windows && target_env == "msvc";
     let wasi = (target_os == "wasi").then(WasiSdk::detect);
 
     // Build Hermes via cmake, targeting hermesvm_a (static VM with compiler).
@@ -79,7 +81,10 @@ fn main() {
     config
         .build_target("hermesvm_a")
         .profile(profile)
-        .configure_arg("-G Ninja")
+        // Through `generator`, not as a raw `-G` argument: on MSVC targets
+        // the cmake crate otherwise also picks a Visual Studio generator
+        // and passes a platform, which Ninja rejects.
+        .generator("Ninja")
         .define("HERMES_ENABLE_EH_RTTI", "ON")
         .define("BUILD_SHARED_LIBS", "OFF")
         .define("HERMES_BUILD_SHARED_JSI", "OFF")
@@ -107,9 +112,41 @@ fn main() {
         }
     }
 
+    if msvc {
+        // Rust links the release C runtime in every profile, static with
+        // `-C target-feature=+crt-static` and the DLL otherwise. CMake picks
+        // the debug runtime for a Debug engine and the DLL in any case, and
+        // mixing runtimes fails at link time, so name Rust's choice.
+        let runtime = if crt_static() {
+            "MultiThreaded"
+        } else {
+            "MultiThreadedDLL"
+        };
+        config.define("CMAKE_MSVC_RUNTIME_LIBRARY", runtime);
+        // Keep debug information in the object files (/Z7) instead of a PDB
+        // next to them (/Zi): the archive then stands on its own, and
+        // compiler caches such as sccache can cache the compiles.
+        config
+            .define("CMAKE_POLICY_DEFAULT_CMP0141", "NEW")
+            .define("CMAKE_MSVC_DEBUG_INFORMATION_FORMAT", "Embedded");
+    }
+
+    if windows {
+        // The Node-API test addons do not configure with Ninja on Windows:
+        // two of them produce the same import library. Nothing here uses
+        // Node-API.
+        config
+            .define("HERMES_ENABLE_TEST_SUITE", "OFF")
+            .define("HERMES_ENABLE_NAPI", "OFF");
+    }
+
     if let Some(sdk) = &wasi {
         let host_compilers = build_host_compilers(hermes_src_dir);
         configure_wasi_engine(&mut config, sdk, &host_compilers);
+    } else if windows && !cfg!(windows) {
+        // Cross build from another system, such as with MinGW.
+        let host_compilers = build_host_compilers(hermes_src_dir);
+        config.define("IMPORT_HOST_COMPILERS", host_compilers);
     }
 
     let hermes_build = config.build();
@@ -127,10 +164,15 @@ fn main() {
         .include(hermes_src.join("API/jsi"))
         .include(hermes_src.join("public"))
         .include(hermes_src.join("include"))
-        .include("src")
-        .flag("-std=c++17")
-        .flag("-fexceptions")
-        .flag("-frtti");
+        .include("src");
+    if msvc {
+        // Hermes requires C++20 from MSVC, for designated initializers.
+        // Without /EHsc exceptions are still caught, but unwinding skips
+        // the destructors of locals. RTTI is on by default.
+        binding.std("c++20").flag("/EHsc");
+    } else {
+        binding.std("c++17").flag("-fexceptions").flag("-frtti");
+    }
     if let Some(sdk) = &wasi {
         for define in sdk.emulation_defines() {
             binding.flag(&define);
@@ -147,10 +189,17 @@ fn main() {
     let mut search_dirs = HashSet::new();
     let mut linked = HashSet::new();
 
+    // MSVC names a static library `<name>.lib`, everything else
+    // `lib<name>.a`.
+    let archive_ext = if msvc { "lib" } else { "a" };
     for entry in walkdir(&build_path) {
-        if entry.extension().is_some_and(|ext| ext == "a") {
+        if entry.extension().is_some_and(|ext| ext == archive_ext) {
             let stem = entry.file_stem().unwrap().to_str().unwrap();
-            let name = stem.strip_prefix("lib").unwrap_or(stem);
+            let name = if msvc {
+                stem
+            } else {
+                stem.strip_prefix("lib").unwrap_or(stem)
+            };
             if !LINK_ARCHIVES.contains(&name) {
                 continue;
             }
@@ -164,7 +213,10 @@ fn main() {
         }
     }
     if !linked.contains("hermesvm_a") {
-        panic!("libhermesvm_a.a was not produced by the Hermes build in {hermes_build_dir}");
+        panic!(
+            "the hermesvm_a static library was not produced by the Hermes build in \
+             {hermes_build_dir}"
+        );
     }
 
     // Link system libraries.
@@ -204,6 +256,14 @@ fn main() {
         // so no ICU is linked. The C++ runtime is linked again after the
         // Hermes archives, which need it too.
         println!("cargo:rustc-link-lib={stdlib}");
+    }
+    if windows {
+        // The sampling profiler's timer resolution (`timeBeginPeriod`),
+        // process statistics and the LLVM support library's use of the
+        // shell, COM and crypto APIs.
+        for name in ["winmm", "psapi", "shell32", "ole32", "advapi32", "uuid"] {
+            println!("cargo:rustc-link-lib={name}");
+        }
     }
 }
 
@@ -301,7 +361,7 @@ fn build_host_compilers(hermes_src_dir: &str) -> PathBuf {
         .target(&host)
         .host(&host)
         .profile("Release")
-        .configure_arg("-G Ninja")
+        .generator("Ninja")
         .define("HERMES_ENABLE_TEST_SUITE", "OFF")
         .define("HERMES_ENABLE_NAPI", "OFF")
         .define("HERMES_ENABLE_INTL", "OFF");
@@ -344,6 +404,12 @@ fn configure_wasi_engine(config: &mut Config, sdk: &WasiSdk, host_compilers: &Pa
         .define("HERMES_ENABLE_NAPI", "OFF")
         .define("CMAKE_C_FLAGS", &cflags)
         .define("CMAKE_CXX_FLAGS", &cxxflags);
+}
+
+/// Whether Rust links the C runtime statically (`-C target-feature=+crt-static`).
+fn crt_static() -> bool {
+    env::var("CARGO_CFG_TARGET_FEATURE")
+        .is_ok_and(|features| features.split(',').any(|f| f == "crt-static"))
 }
 
 fn env_bool(name: &str) -> bool {
