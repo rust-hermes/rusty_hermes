@@ -13,6 +13,10 @@ pub struct BigInt<'rt> {
 }
 
 impl<'rt> BigInt<'rt> {
+    /// Create a BigInt from an `i64`.
+    ///
+    /// # Panics
+    /// Only if the engine cannot allocate the value.
     pub fn from_i64(rt: &'rt Runtime, val: i64) -> Self {
         let pv = unsafe { hermes__BigInt__FromInt64(rt.raw, val) };
         BigInt {
@@ -21,6 +25,10 @@ impl<'rt> BigInt<'rt> {
         }
     }
 
+    /// Create a BigInt from a `u64`.
+    ///
+    /// # Panics
+    /// Only if the engine cannot allocate the value.
     pub fn from_u64(rt: &'rt Runtime, val: u64) -> Self {
         let pv = unsafe { hermes__BigInt__FromUint64(rt.raw, val) };
         BigInt {

@@ -128,19 +128,19 @@ impl_into_js_checked!(i64, u64, isize, usize);
 
 impl<'rt> IntoJs<'rt> for String {
     fn into_js(self, rt: &'rt Runtime) -> Result<Value<'rt>> {
-        Ok(JsString::new(rt, &self).into())
+        Ok(JsString::new(rt, &self)?.into())
     }
 }
 
 impl<'rt> IntoJs<'rt> for &String {
     fn into_js(self, rt: &'rt Runtime) -> Result<Value<'rt>> {
-        Ok(JsString::new(rt, self).into())
+        Ok(JsString::new(rt, self)?.into())
     }
 }
 
 impl<'rt> IntoJs<'rt> for &str {
     fn into_js(self, rt: &'rt Runtime) -> Result<Value<'rt>> {
-        Ok(JsString::new(rt, self).into())
+        Ok(JsString::new(rt, self)?.into())
     }
 }
 
@@ -392,12 +392,16 @@ fn collect_object<'rt, T: FromJs<'rt>, C: Extend<(String, T)> + Default>(
     value: &Value<'rt>,
 ) -> Result<C> {
     let obj = value.duplicate().into_object()?;
-    let names = obj.property_names()?;
+    // Own keys only: inherited enumerable properties are not entries.
+    let names = obj.keys()?;
     let len = names.len()?;
     let mut out = C::default();
     for i in 0..len {
-        let key = String::from_js(rt, &names.get(i)?)?;
-        let val = obj.get(&key)?;
+        let name = names.get(i)?;
+        // Look the value up by the name itself; a key with an unpaired
+        // surrogate would not survive a round trip through a Rust `String`.
+        let val = obj.get_with_value(&name)?;
+        let key = String::from_js(rt, &name)?;
         out.extend(std::iter::once((key, T::from_js(rt, &val)?)));
     }
     Ok(out)
