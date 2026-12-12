@@ -40,7 +40,7 @@ const WASI_EMULATED: &[&str] = &["mman", "signal", "process-clocks", "getpid"];
 const WASI_EH_FLAGS: &[&str] = &["-fwasm-exceptions", "-mllvm", "-wasm-use-legacy-eh=false"];
 
 /// Where prebuilt engines are published: one GitHub release per version of
-/// this crate, tagged `libhermes-sys-v<version>`.
+/// this crate, tagged `libhermes-sys/v<version>`.
 const PREBUILT_BASE_URL: &str = "https://github.com/rust-hermes/rusty_hermes/releases/download";
 
 /// SHA-256 of every published prebuilt engine, checked after download.
@@ -399,7 +399,7 @@ fn prebuilt_archive(manifest_dir: &Path, name: &str) -> PathBuf {
     let version = env::var("CARGO_PKG_VERSION").unwrap();
     let base = env::var(ENV_MIRROR).unwrap_or_else(|_| PREBUILT_BASE_URL.to_string());
     let url = format!(
-        "{}/libhermes-sys-v{version}/{file}",
+        "{}/libhermes-sys/v{version}/{file}",
         base.trim_end_matches('/')
     );
     // Download beside the final name and rename into place, so concurrent

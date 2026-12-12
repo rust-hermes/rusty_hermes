@@ -1,7 +1,7 @@
 # Releasing
 
 `libhermes-sys` is published with prebuilt Hermes engines, which its build
-script downloads from the GitHub release `libhermes-sys-v<version>` and checks
+script downloads from the GitHub release `libhermes-sys/v<version>` and checks
 against `libhermes-sys/prebuilt.sha256`. The engines must therefore exist,
 and their checksums be committed, before the crate is published.
 
@@ -13,7 +13,7 @@ and their checksums be committed, before the crate is published.
    **publish** checked (or `gh workflow run prebuilt.yml --ref main -f publish=true`).
    It builds an engine for every target and feature set, runs the test suite
    against each packed engine and once more through the download path, then
-   tags the commit it ran on `libhermes-sys-v<version>` and publishes the
+   tags the commit it ran on `libhermes-sys/v<version>` and publishes the
    engines with a `SHA256SUMS` file as that release. It refuses to run from
    another branch and fails if the release already exists.
 

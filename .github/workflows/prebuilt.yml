@@ -1,13 +1,13 @@
 name: Prebuilt engines
 # Builds the prebuilt Hermes engines that libhermes-sys downloads and tests
 # each one. Run by hand from `main` with `publish` checked, it also publishes
-# them as the GitHub release `libhermes-sys-v<version>`, tagging the commit it
+# them as the GitHub release `libhermes-sys/v<version>`, tagging the commit it
 # ran on. Any other run is a dry run that publishes nothing. See RELEASING.md.
 on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the engines as the release libhermes-sys-v<version>
+        description: Publish the engines as the release libhermes-sys/v<version>
         type: boolean
         default: false
   pull_request:
@@ -124,10 +124,10 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v5
         with:
-          path: mirror/libhermes-sys-v${{ steps.version.outputs.version }}
+          path: mirror/libhermes-sys/v${{ steps.version.outputs.version }}
           merge-multiple: true
       - name: Checksums
-        working-directory: mirror/libhermes-sys-v${{ steps.version.outputs.version }}
+        working-directory: mirror/libhermes-sys/v${{ steps.version.outputs.version }}
         run: |
           sha256sum *.tar.gz | tee SHA256SUMS
           cat SHA256SUMS >> "$GITHUB_WORKSPACE/libhermes-sys/prebuilt.sha256"
@@ -144,7 +144,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: SHA256SUMS
-          path: mirror/libhermes-sys-v${{ steps.version.outputs.version }}/SHA256SUMS
+          path: mirror/libhermes-sys/v${{ steps.version.outputs.version }}/SHA256SUMS
 
   release:
     if: github.event_name == 'workflow_dispatch' && inputs.publish
@@ -169,7 +169,7 @@ jobs:
         run: |
           # Creates the tag on the commit the engines were built from, and
           # fails if this version's release already exists.
-          gh release create "libhermes-sys-v${{ needs.check-download.outputs.version }}" \
+          gh release create "libhermes-sys/v${{ needs.check-download.outputs.version }}" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
             --title "libhermes-sys ${{ needs.check-download.outputs.version }} prebuilt engines" \
             --notes "Prebuilt Hermes engines downloaded by libhermes-sys ${{ needs.check-download.outputs.version }}. Copy SHA256SUMS into libhermes-sys/prebuilt.sha256 before publishing the crate (see RELEASING.md)." \

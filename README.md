@@ -220,7 +220,7 @@ so every project shares one copy. Prebuilt engines exist for
 | --- | --- |
 | `RUSTY_HERMES_FROM_SOURCE=1` / `0` | Build Hermes from source, or use a prebuilt engine even in a git checkout |
 | `RUSTY_HERMES_ARCHIVE=<path>` | Use this prebuilt engine file as is, for offline builds |
-| `RUSTY_HERMES_MIRROR=<url>` | Download from a mirror of the GitHub releases instead (`<url>/libhermes-sys-v<version>/<file>`) |
+| `RUSTY_HERMES_MIRROR=<url>` | Download from a mirror of the GitHub releases instead (`<url>/libhermes-sys/v<version>/<file>`) |
 | `RUSTY_HERMES_CACHE_DIR=<dir>` | Cache downloads here |
 
 ### Building from source
