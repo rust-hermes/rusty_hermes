@@ -51,6 +51,7 @@ mod deferred;
 mod error;
 mod event_loop;
 mod function;
+mod helpers;
 mod instrumentation;
 mod object;
 mod persistent;
@@ -738,10 +739,15 @@ impl Runtime {
                 "failed to create Hermes runtime".into(),
             ));
         }
-        Ok(Runtime {
+        let rt = Runtime {
             raw,
             _not_send_sync: PhantomData,
-        })
+        };
+        // Build the crate's JavaScript helpers before any user code can
+        // replace the globals they use. Best effort: if this fails, they are
+        // built on first use instead.
+        let _ = helpers::install(&rt);
+        Ok(rt)
     }
 
     /// Create a new Hermes runtime with default configuration.
@@ -873,6 +879,7 @@ impl Runtime {
                 url.len(),
             )
         };
+        deferred::drain(self.raw);
         check_error(self.raw)?;
         Ok(unsafe { Value::from_raw(self, raw) })
     }
@@ -1113,9 +1120,12 @@ impl Runtime {
             value: i64,
             user_data: *mut c_void,
         ) {
-            let map = unsafe { &mut *(user_data as *mut HashMap<String, i64>) };
-            let bytes = unsafe { std::slice::from_raw_parts(key.cast::<u8>(), key_len) };
-            map.insert(String::from_utf8_lossy(bytes).into_owned(), value);
+            // Must not unwind into the engine.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let map = unsafe { &mut *(user_data as *mut HashMap<String, i64>) };
+                let bytes = unsafe { std::slice::from_raw_parts(key.cast::<u8>(), key_len) };
+                map.insert(String::from_utf8_lossy(bytes).into_owned(), value);
+            }));
         }
         let mut map = HashMap::new();
         let ok = unsafe {

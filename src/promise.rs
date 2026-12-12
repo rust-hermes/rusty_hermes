@@ -16,16 +16,6 @@ pub trait PromiseRejectionTracker: 'static {
     fn handled<'a>(&self, _rt: &'a Runtime, _id: u64, _reason: &Value<'a>, _promise: &Object<'a>) {}
 }
 
-/// Hands the host callbacks to the engine's tracker. `allRejections` reports
-/// every reason, not only errors from the engine's whitelist.
-const ENABLE: &str = r#"(function (onUnhandled, onHandled) {
-  HermesInternal.enablePromiseRejectionTracker({
-    allRejections: true,
-    onUnhandled: onUnhandled,
-    onHandled: onHandled,
-  });
-})"#;
-
 impl Runtime {
     /// Report promise rejections that no handler catches.
     ///
@@ -54,9 +44,9 @@ impl Runtime {
             tracker.handled(rt, id, &args[1], &promise);
             Ok(Value::undefined(rt))
         })?;
-        let enable = self
-            .eval_with_url(ENABLE, "<rusty_hermes promise tracker>")?
-            .into_function()?;
+        // Compiled once per runtime, with `HermesInternal` captured before
+        // any user code ran.
+        let enable = crate::helpers::get(self)?.enable_rejection_tracker(self)?;
         enable.call(&[on_unhandled.into(), on_handled.into()])?;
         Ok(())
     }
