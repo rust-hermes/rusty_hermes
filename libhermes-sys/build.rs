@@ -142,8 +142,9 @@ fn main() {
         .include("src");
     if msvc {
         // Hermes requires C++20 from MSVC, for designated initializers.
-        // Exceptions (/EHsc, added by cc) and RTTI are on by default.
-        binding.std("c++20");
+        // Without /EHsc exceptions are still caught, but unwinding skips
+        // the destructors of locals. RTTI is on by default.
+        binding.std("c++20").flag("/EHsc");
     } else {
         binding.std("c++17").flag("-fexceptions").flag("-frtti");
     }
