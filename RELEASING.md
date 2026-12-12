@@ -9,7 +9,7 @@ last release. **Merging the release PR is the release.** Its workflow,
 
 1. **Builds the prebuilt engines**, when `libhermes-sys` has a version with no
    GitHub release yet. The [Prebuilt engines](.github/workflows/prebuilt.yml)
-   workflow builds an engine for every target and feature set from the merged
+   workflow builds an engine for every target from the merged
    commit, runs the test suite against each packed engine and once more
    through the download path, then publishes them with a `SHA256SUMS` file as
    the release `libhermes-sys/v<version>`, tagging that commit.
