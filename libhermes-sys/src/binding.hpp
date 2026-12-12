@@ -342,9 +342,12 @@ bool hermes__Runtime__HasPendingErrorValue(const HermesRt* rt);
 // Returns the pending thrown JS value (owned), or undefined if none.
 struct HermesValue hermes__Runtime__GetAndClearError(HermesRt* rt);
 // Returns the pending message (allocated, free with hermes__Free), or NULL.
-char* hermes__Runtime__GetAndClearErrorMessage(HermesRt* rt);
+// The buffer is NUL-terminated but may contain NULs: its length in bytes is
+// written to `out_len` (if non-NULL; 0 when there is no message).
+char* hermes__Runtime__GetAndClearErrorMessage(HermesRt* rt, size_t* out_len);
 // Returns the pending JS stack (allocated, free with hermes__Free), or NULL.
-char* hermes__Runtime__GetAndClearErrorStack(HermesRt* rt);
+// Its length is written to `out_len` as for the message.
+char* hermes__Runtime__GetAndClearErrorStack(HermesRt* rt, size_t* out_len);
 // Set a pending native error message (copied).
 void hermes__Runtime__SetPendingErrorMessage(
     HermesRt* rt,
@@ -554,6 +557,8 @@ bool hermes__Object__HasProperty__PropNameID(
     bool* out);
 
 void* hermes__Object__GetPropertyNames(HermesRt* rt, const void* obj);
+// Own enumerable string-keyed property names, like `Object.keys`.
+void* hermes__Object__GetOwnKeys(HermesRt* rt, const void* obj);
 
 bool hermes__Object__IsArray(HermesRt* rt, const void* obj);
 bool hermes__Object__IsFunction(HermesRt* rt, const void* obj);

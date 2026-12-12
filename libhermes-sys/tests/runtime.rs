@@ -15,7 +15,7 @@ unsafe fn eval(rt: *mut HermesRt, script: &[u8]) -> HermesValue {
 
 unsafe fn take_message(rt: *mut HermesRt) -> Option<String> {
     unsafe {
-        let msg = hermes__Runtime__GetAndClearErrorMessage(rt);
+        let msg = hermes__Runtime__GetAndClearErrorMessage(rt, std::ptr::null_mut());
         if msg.is_null() {
             return None;
         }
@@ -97,7 +97,7 @@ fn js_error_sets_value_message_and_stack() {
 
         assert_eq!(take_message(rt).as_deref(), Some("bad"));
 
-        let stack = hermes__Runtime__GetAndClearErrorStack(rt);
+        let stack = hermes__Runtime__GetAndClearErrorStack(rt, std::ptr::null_mut());
         assert!(!stack.is_null());
         let stack_s = std::ffi::CStr::from_ptr(stack)
             .to_string_lossy()

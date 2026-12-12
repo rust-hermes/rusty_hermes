@@ -16,12 +16,15 @@ pub struct PropNameId<'rt> {
 
 impl<'rt> PropNameId<'rt> {
     /// Create a property name from a UTF-8 string.
-    pub fn from_utf8(rt: &'rt Runtime, s: &str) -> Self {
+    ///
+    /// Fails with a `RangeError` if the name is longer than the engine
+    /// allows (about 2^28 code units).
+    pub fn from_utf8(rt: &'rt Runtime, s: &str) -> Result<Self> {
         let pv = unsafe { hermes__PropNameID__ForUtf8(rt.raw, s.as_ptr(), s.len()) };
-        PropNameId {
-            pv: expect_handle(rt, pv, "PropNameId::from_utf8"),
+        Ok(PropNameId {
+            pv: handle_result(rt, pv, "PropNameId::from_utf8")?,
             rt,
-        }
+        })
     }
 
     /// Create a property name from an ASCII string. Fails if the input is not
@@ -83,12 +86,15 @@ impl<'rt> PropNameId<'rt> {
 
     /// Create a property name from UTF-16 code units. Unpaired surrogates are
     /// kept as they are.
-    pub fn from_utf16(rt: &'rt Runtime, units: &[u16]) -> Self {
+    ///
+    /// Fails with a `RangeError` if the name is longer than the engine
+    /// allows (about 2^28 code units).
+    pub fn from_utf16(rt: &'rt Runtime, units: &[u16]) -> Result<Self> {
         let pv = unsafe { hermes__PropNameID__ForUtf16(rt.raw, units.as_ptr(), units.len()) };
-        PropNameId {
-            pv: expect_handle(rt, pv, "PropNameId::from_utf16"),
+        Ok(PropNameId {
+            pv: handle_result(rt, pv, "PropNameId::from_utf16")?,
             rt,
-        }
+        })
     }
 
     /// Get the name as a Rust `String`, replacing each unpaired surrogate
@@ -129,12 +135,16 @@ impl<'rt> PropNameId<'rt> {
     /// Check if two property names are equal.
     pub fn equals(&self, other: &PropNameId<'rt>) -> bool {
         std::ptr::eq(self.rt.raw, other.rt.raw)
-            && unsafe { hermes__PropNameID__Equals(self.rt.raw, self.pv, other.pv) }
+            && crate::error::clear_pending(self.rt.raw, unsafe {
+                hermes__PropNameID__Equals(self.rt.raw, self.pv, other.pv)
+            })
     }
 
     /// Get the unique ID for this property name (Hermes-specific).
     pub fn unique_id(&self) -> u64 {
-        unsafe { hermes__PropNameID__GetUniqueID(self.rt.raw, self.pv) }
+        crate::error::clear_pending(self.rt.raw, unsafe {
+            hermes__PropNameID__GetUniqueID(self.rt.raw, self.pv)
+        })
     }
 
     /// Consume the handle and return the raw pointer (ownership transfers to

@@ -143,3 +143,50 @@ pub(crate) unsafe fn release<T: 'static>(ptr: *mut c_void) {
         home.park(boxed);
     }
 }
+
+// The tests park a value from a second thread, which wasm32-wasip3 does not
+// support.
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use crate::Runtime;
+
+    struct Flag(Arc<AtomicBool>);
+
+    impl Drop for Flag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Park a value from another thread, as a background finalizer would,
+    /// then check that `enter` drops it.
+    fn drained_by(enter: impl FnOnce(&Runtime)) {
+        let rt = Runtime::new().unwrap();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let ptr = super::into_raw(rt.raw, Flag(Arc::clone(&dropped))) as usize;
+        std::thread::spawn(move || unsafe { super::release::<Flag>(ptr as *mut _) })
+            .join()
+            .unwrap();
+        assert!(!dropped.load(Ordering::SeqCst), "dropped off-thread");
+        enter(&rt);
+        assert!(dropped.load(Ordering::SeqCst), "not drained");
+    }
+
+    #[test]
+    fn eval_drains() {
+        drained_by(|rt| {
+            rt.eval("1").unwrap();
+        });
+    }
+
+    #[test]
+    fn eval_with_source_map_drains() {
+        let map = br#"{"version":3,"sources":["in.js"],"names":[],"mappings":"AAAA"}"#;
+        drained_by(|rt| {
+            rt.eval_with_source_map("1", map, "out.js").unwrap();
+        });
+    }
+}
