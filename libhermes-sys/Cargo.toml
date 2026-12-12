@@ -27,6 +27,10 @@ memory-instrumentation = []
 
 [dependencies]
 
+[dev-dependencies]
+# Finds the target's C++ compiler for the layout check in tests/ffi_mirror.rs.
+cc = "1"
+
 [build-dependencies]
 cmake = "0.1"
 cc = "1"
