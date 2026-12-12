@@ -106,6 +106,14 @@ fn main() {
             .define("CMAKE_MSVC_DEBUG_INFORMATION_FORMAT", "Embedded");
     }
 
+    if windows && !msvc {
+        // The Node-API test addons do not configure with MinGW: two of them
+        // produce the same import library. Nothing here uses Node-API.
+        config
+            .define("HERMES_ENABLE_TEST_SUITE", "OFF")
+            .define("HERMES_ENABLE_NAPI", "OFF");
+    }
+
     if let Some(sdk) = &wasi {
         let host_compilers = build_host_compilers(hermes_src_dir);
         configure_wasi_engine(&mut config, sdk, &host_compilers);
@@ -227,7 +235,7 @@ fn main() {
         // The sampling profiler's timer resolution (`timeBeginPeriod`),
         // process statistics and the LLVM support library's use of the
         // shell, COM and crypto APIs.
-        for name in ["winmm", "psapi", "shell32", "ole32", "advapi32"] {
+        for name in ["winmm", "psapi", "shell32", "ole32", "advapi32", "uuid"] {
             println!("cargo:rustc-link-lib={name}");
         }
     } else {
