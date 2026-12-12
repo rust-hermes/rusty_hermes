@@ -39,7 +39,7 @@ fn closure_returning_a_foreign_value_throws() {
 
     // An object from the other runtime too, and the call from Rust fails.
     let g = Function::from_closure(&rt, "foreignObject", 0, move |_rt, _this, _args| {
-        Ok(Object::new(other).into())
+        Ok(Object::new(other)?.into())
     })
     .unwrap();
     assert!(g.call(&[]).is_err());
@@ -64,7 +64,7 @@ struct ForeignHost(&'static Runtime);
 impl HostObject for ForeignHost {
     fn get<'a>(&self, rt: &'a Runtime, name: &PropNameId<'a>) -> rusty_hermes::Result<Value<'a>> {
         match name.to_rust_string()?.as_str() {
-            "foreign" => Ok(Object::new(self.0).into()),
+            "foreign" => Ok(Object::new(self.0)?.into()),
             _ => Ok(Value::from_number(rt, 1.0)),
         }
     }
@@ -197,9 +197,9 @@ const TAMPER: &str = r#"
 
 fn point(rt: &Runtime) -> Function<'_> {
     Function::from_constructor(rt, "Point", 2, |rt, this, args| {
-        let this = this.duplicate().into_object()?;
-        this.set("x", args[0].duplicate())?;
-        this.set("y", args[1].duplicate())?;
+        let this = this.duplicate()?.into_object()?;
+        this.set("x", &args[0])?;
+        this.set("y", &args[1])?;
         Ok(Value::undefined(rt))
     })
     .unwrap()
@@ -250,7 +250,7 @@ impl PromiseRejectionTracker for Recorder {
     fn unhandled<'a>(&self, _rt: &'a Runtime, _id: u64, reason: &Value<'a>, _promise: &Object<'a>) {
         let message = reason
             .duplicate()
-            .into_object()
+            .and_then(Value::into_object)
             .and_then(|e| e.get("message"))
             .and_then(|m| m.to_rust_string())
             .unwrap_or_default();

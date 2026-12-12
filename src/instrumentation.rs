@@ -129,7 +129,7 @@ fn write_with<W: io::Write>(
 }
 
 fn write_error(e: io::Error) -> Error {
-    Error::RuntimeError(format!("write failed: {e}"))
+    Error::io("write failed", &e)
 }
 
 type HeapFragmentFn = dyn Fn(u64, Duration, &[HeapStatsUpdate]);

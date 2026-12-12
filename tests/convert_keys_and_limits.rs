@@ -54,7 +54,7 @@ fn object_keys_is_not_affected_by_replacing_the_global() {
     assert_eq!(map, HashMap::from([("a".to_string(), 1.0)]));
 
     rt.eval("delete Object.keys;").unwrap();
-    let obj = Object::new(&rt);
+    let obj = Object::new(&rt).unwrap();
     obj.set("k", 2.0).unwrap();
     assert_eq!(obj.keys().unwrap().len().unwrap(), 1);
 }
@@ -102,7 +102,7 @@ fn enum_with_lone_surrogate_key_reports_unknown_variant() {
     let rt = Runtime::new().unwrap();
     let v = rt.eval("({'\\ud800': 1})").unwrap();
     match Shape::from_js(&rt, &v) {
-        Err(Error::RuntimeError(msg)) => assert!(msg.contains("unknown variant"), "{msg}"),
+        Err(Error::UnknownVariant(name)) => assert_eq!(name, "\u{FFFD}"),
         other => panic!("unexpected {other:?}"),
     }
 }

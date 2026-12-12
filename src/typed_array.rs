@@ -76,14 +76,11 @@ impl_handle!(
     "array",
     HermesValueKind_Object,
     hermes__Object__Release,
-    into_typed_array
+    into_typed_array,
+    strict_equals = hermes__Object__StrictEquals,
+    unique_id = hermes__Object__GetUniqueID,
+    debug = pointer
 );
-
-impl std::fmt::Debug for TypedArray<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "TypedArray({:?})", self.pv)
-    }
-}
 
 /// A JavaScript `Uint8Array` handle.
 ///
@@ -126,8 +123,10 @@ impl<'rt> Uint8Array<'rt> {
     }
 
     /// Create a second handle to the same array.
-    pub fn duplicate(&self) -> Uint8Array<'rt> {
-        Uint8Array(self.0.duplicate())
+    ///
+    /// Fails only if the engine cannot allocate the handle.
+    pub fn duplicate(&self) -> Result<Uint8Array<'rt>> {
+        Ok(Uint8Array(self.0.duplicate()?))
     }
 
     /// Copy the viewed bytes into a `Vec`. The same as
@@ -140,7 +139,7 @@ impl<'rt> Uint8Array<'rt> {
     pub fn write(&self, offset: usize, bytes: &[u8]) -> Result<()> {
         let len = self.byte_length()?;
         if offset.checked_add(bytes.len()).is_none_or(|end| end > len) {
-            return Err(Error::RuntimeError(
+            return Err(Error::InvalidArgument(
                 "write is outside the Uint8Array".into(),
             ));
         }
