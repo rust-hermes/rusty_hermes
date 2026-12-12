@@ -33,7 +33,7 @@ fn closure_returning_a_foreign_value_throws() {
     let rt = Runtime::new().unwrap();
     let other = leaked_runtime();
     let f = Function::from_closure(&rt, "foreign", 0, move |_rt, _this, _args| {
-        Ok(JsString::new(other, "from the other runtime").into())
+        Ok(JsString::new(other, "from the other runtime")?.into())
     })
     .unwrap();
     rt.global().set("foreign", f).unwrap();
@@ -55,7 +55,7 @@ fn closure_returning_a_foreign_value_throws() {
 fn closure_returning_its_own_value_still_works() {
     let rt = Runtime::new().unwrap();
     let f = Function::from_closure(&rt, "own", 0, |rt, _this, _args| {
-        Ok(JsString::new(rt, "mine").into())
+        Ok(JsString::new(rt, "mine")?.into())
     })
     .unwrap();
     rt.global().set("own", f).unwrap();
@@ -74,8 +74,8 @@ impl HostObject for ForeignHost {
 
     fn property_names<'a>(&self, rt: &'a Runtime) -> rusty_hermes::Result<Vec<PropNameId<'a>>> {
         Ok(vec![
-            PropNameId::from_utf8(rt, "own"),
-            PropNameId::from_utf8(self.0, "foreign"),
+            PropNameId::from_utf8(rt, "own")?,
+            PropNameId::from_utf8(self.0, "foreign")?,
         ])
     }
 }
