@@ -1,0 +1,163 @@
+name: Prebuilt engines
+# Builds the prebuilt Hermes engines that libhermes-sys downloads, tests each
+# one, and on a `libhermes-sys-v<version>` tag publishes them as that GitHub
+# release. Anything else is a dry run that publishes nothing. See RELEASING.md.
+on:
+  push:
+    tags: ["libhermes-sys-v*"]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/prebuilt.yml
+      - ci/package-prebuilt.sh
+      - libhermes-sys/build.rs
+concurrency:
+  group: prebuilt-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  SCCACHE_GHA_ENABLED: "true"
+  RUSTC_WRAPPER: sccache
+  CMAKE_C_COMPILER_LAUNCHER: sccache
+  CMAKE_CXX_COMPILER_LAUNCHER: sccache
+  # The oldest macOS the prebuilt engines run on.
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
+  WASI_SDK_VERSION: "34"
+jobs:
+  build:
+    name: ${{ matrix.target }} ${{ matrix.features }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
+          - x86_64-apple-darwin
+          - aarch64-apple-darwin
+          - wasm32-wasip3
+        # Only features that change the engine get their own prebuilt.
+        features: ["", memory-instrumentation, intl, "memory-instrumentation,intl"]
+        exclude:
+          # Intl exists only on Apple platforms.
+          - { target: x86_64-unknown-linux-gnu, features: intl }
+          - { target: x86_64-unknown-linux-gnu, features: "memory-instrumentation,intl" }
+          - { target: aarch64-unknown-linux-gnu, features: intl }
+          - { target: aarch64-unknown-linux-gnu, features: "memory-instrumentation,intl" }
+          - { target: wasm32-wasip3, features: intl }
+          - { target: wasm32-wasip3, features: "memory-instrumentation,intl" }
+        include:
+          # Linux engines are built on the oldest supported Ubuntu, so that
+          # they link against the libstdc++ of older distributions too.
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
+          - { target: x86_64-apple-darwin, os: macos-15-intel }
+          - { target: aarch64-apple-darwin, os: macos-15 }
+          - { target: wasm32-wasip3, os: ubuntu-24.04 }
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+      - run: rustup update stable && rustup target add ${{ matrix.target }}
+      - name: Install build dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build
+      - name: Install build dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: brew install cmake ninja
+      - name: Install wasi-sdk and wasmtime
+        if: matrix.target == 'wasm32-wasip3'
+        run: |
+          curl -sSfL "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_SDK_VERSION}/wasi-sdk-${WASI_SDK_VERSION}.0-x86_64-linux.tar.gz" | tar -xz -C "$RUNNER_TEMP"
+          sdk="$RUNNER_TEMP/wasi-sdk-${WASI_SDK_VERSION}.0-x86_64-linux"
+          echo "WASI_SDK_PATH=$sdk" >> "$GITHUB_ENV"
+          echo "STRIP=$sdk/bin/llvm-strip --strip-debug" >> "$GITHUB_ENV"
+      - if: matrix.target == 'wasm32-wasip3'
+        uses: bytecodealliance/actions/wasmtime/setup@v1
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - name: Build the engine
+        env:
+          RUSTY_HERMES_FROM_SOURCE: "1"
+          RUSTY_HERMES_PACKAGE_DIR: ${{ github.workspace }}/dist
+        run: >
+          cargo build -p libhermes-sys --release --verbose
+          --target ${{ matrix.target }} --features "${{ matrix.features }}"
+      - name: Package
+        id: package
+        run: |
+          ci/package-prebuilt.sh dist
+          echo "name=$(basename dist/*.tar.gz .tar.gz)" >> "$GITHUB_OUTPUT"
+      # The test suite against the packed engine, as a user would get it.
+      - name: Test the prebuilt engine
+        run: |
+          export RUSTY_HERMES_ARCHIVE="$PWD/dist/${{ steps.package.outputs.name }}.tar.gz"
+          cargo test -p rusty_hermes --target ${{ matrix.target }} --features "${{ matrix.features }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: dist/${{ steps.package.outputs.name }}.tar.gz
+          if-no-files-found: error
+
+  # Downloads an engine through build.rs's own path: mirror URL, checksum
+  # check and cache, with the checksums of this run.
+  check-download:
+    needs: build
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup update stable
+      - id: version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "libhermes-sys") | .version')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v5
+        with:
+          path: mirror/libhermes-sys-v${{ steps.version.outputs.version }}
+          merge-multiple: true
+      - name: Checksums
+        working-directory: mirror/libhermes-sys-v${{ steps.version.outputs.version }}
+        run: |
+          sha256sum *.tar.gz | tee SHA256SUMS
+          cat SHA256SUMS >> "$GITHUB_WORKSPACE/libhermes-sys/prebuilt.sha256"
+      - name: Test with a downloaded engine
+        env:
+          RUSTY_HERMES_FROM_SOURCE: "0"
+          RUSTY_HERMES_CACHE_DIR: ${{ runner.temp }}/rusty_hermes
+        run: |
+          export RUSTY_HERMES_MIRROR="file://$PWD/mirror"
+          cargo test -p rusty_hermes
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SHA256SUMS
+          path: mirror/libhermes-sys-v${{ steps.version.outputs.version }}/SHA256SUMS
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/libhermes-sys-v')
+    needs: check-download
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Check the tag matches the crate version
+        run: |
+          if [[ "$GITHUB_REF_NAME" != "libhermes-sys-v${{ needs.check-download.outputs.version }}" ]]; then
+            echo "tag $GITHUB_REF_NAME does not match libhermes-sys ${{ needs.check-download.outputs.version }}" >&2
+            exit 1
+          fi
+      - uses: actions/download-artifact@v5
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --latest=false \
+            --title "libhermes-sys ${{ needs.check-download.outputs.version }} prebuilt engines" \
+            --notes "Prebuilt Hermes engines downloaded by libhermes-sys ${{ needs.check-download.outputs.version }}. Copy SHA256SUMS into libhermes-sys/prebuilt.sha256 before publishing the crate (see RELEASING.md)." \
+            dist/*.tar.gz dist/SHA256SUMS

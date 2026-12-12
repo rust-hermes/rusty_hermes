@@ -73,27 +73,17 @@ throws it into JavaScript as a real exception.
 
 ## Installation
 
-Install the required build dependencies:
-
-**Ubuntu**
-
-```
-apt install cmake git ninja-build python zip libreadline-dev
+```toml
+libhermes-sys = "0.5"
 ```
 
-**Arch**
-
-```
-pacman -S cmake git ninja python zip readline
-```
-
-**macOS via Homebrew**
-
-```
-brew install cmake git ninja
-```
-
-Add to your **Cargo.toml**:
+From crates.io, the build downloads a prebuilt Hermes engine, checked against
+the SHA-256 checksums in `prebuilt.sha256`, instead of compiling Hermes. A git
+dependency or a checkout of the repository builds from source instead. See the
+[rusty_hermes README](https://github.com/rust-hermes/rusty_hermes#installation)
+for the supported targets, the environment variables that choose between the
+two (`RUSTY_HERMES_FROM_SOURCE`, `RUSTY_HERMES_ARCHIVE`, `RUSTY_HERMES_MIRROR`,
+`RUSTY_HERMES_CACHE_DIR`) and the dependencies of a source build:
 
 ```toml
 libhermes-sys = { git = "https://github.com/rust-hermes/rusty_hermes", branch = "main" }

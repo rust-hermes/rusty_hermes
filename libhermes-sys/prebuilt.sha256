@@ -1,0 +1,4 @@
+# SHA-256 of the prebuilt Hermes engines for this version of libhermes-sys,
+# checked by build.rs after download. The release workflow
+# (.github/workflows/prebuilt.yml) produces this list as the SHA256SUMS file
+# of the `libhermes-sys-v<version>` release; see RELEASING.md.
