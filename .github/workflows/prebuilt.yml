@@ -48,10 +48,6 @@ jobs:
           - { target: aarch64-apple-darwin, os: macos-15 }
           - { target: x86_64-pc-windows-msvc, os: windows-2025 }
           - { target: wasm32-wasip3, os: ubuntu-24.04 }
-    defaults:
-      run:
-        # Git Bash on Windows, so every step runs the same commands.
-        shell: bash
     steps:
       - uses: actions/checkout@v5
         with:
@@ -65,6 +61,7 @@ jobs:
         run: brew install cmake ninja
       - name: Install build dependencies (Windows)
         if: runner.os == 'Windows'
+        shell: bash
         run: |
           choco install ninja --no-progress
           # llvm-strip removes the debug information that MSVC (/Z7) embeds
@@ -90,8 +87,11 @@ jobs:
         run: >
           cargo build -p libhermes-sys --release --verbose
           --target ${{ matrix.target }}
+      # Cargo runs in the default shell, PowerShell on Windows: in Git Bash,
+      # Git's /usr/bin/link shadows the MSVC linker. Packaging needs bash.
       - name: Package
         id: package
+        shell: bash
         run: |
           ci/package-prebuilt.sh dist
           echo "name=$(basename dist/*.tar.gz .tar.gz)" >> "$GITHUB_OUTPUT"
