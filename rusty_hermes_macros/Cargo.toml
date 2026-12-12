@@ -4,6 +4,8 @@ version = "0.2.0"
 edition = "2024"
 description = "Derive macros for rusty_hermes (IntoJs, FromJs, hermes_op)"
 license = "MIT"
+# Mirrors the version for changesets (see RELEASING.md).
+exclude = ["package.json"]
 
 [lib]
 proc-macro = true

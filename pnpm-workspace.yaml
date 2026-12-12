@@ -1,0 +1,6 @@
+# Each crate has a private package.json that mirrors its Cargo version, so
+# that changesets can version it. See RELEASING.md.
+packages:
+  - "."
+  - libhermes-sys
+  - rusty_hermes_macros

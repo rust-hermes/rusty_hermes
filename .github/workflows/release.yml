@@ -1,0 +1,157 @@
+name: Release
+# Runs on every push to main and releases the pending changesets
+# (.changeset/*.md). A push with no changesets and nothing unpublished stops
+# after the version job and releases nothing.
+#   1. version: `changeset version` bumps the crates and writes their
+#      changelogs, ci/sync-versions.mjs copies the versions into Cargo, and the
+#      result is committed and pushed to main.
+#   2. engines: when libhermes-sys has an unpublished version, the prebuilt
+#      engines are built and tested from that commit.
+#   3. publish: each crate whose version is not on crates.io yet gets its
+#      GitHub release <crate>/v<version> (libhermes-sys's carrying the engines,
+#      which its build script downloads) and is published to crates.io with
+#      trusted publishing.
+# A re-run skips whatever is already done. See RELEASING.md.
+on:
+  push:
+    branches: [main]
+  # To retry a failed release by hand.
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release
+  cancel-in-progress: false
+env:
+  CARGO_TERM_COLOR: always
+  CRATES: libhermes-sys rusty_hermes_macros rusty_hermes
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+      release: ${{ steps.plan.outputs.release }}
+      engines: ${{ steps.plan.outputs.engines }}
+    steps:
+      - name: Check the run is on main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Release only from main, not $GITHUB_REF"
+          exit 1
+      # The tip of main, not the pushed commit: a run that waited behind
+      # another release must build on that release's commit to push.
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: corepack enable && pnpm install --frozen-lockfile
+      - run: rustup update stable
+      - name: Apply the changesets
+        run: |
+          if ls .changeset/*.md 2> /dev/null | grep -qv README.md; then
+            pnpm run version-packages
+          else
+            echo "No pending changesets."
+          fi
+      - name: Commit and push to main
+        id: commit
+        run: |
+          if [[ -n $(git status --porcelain) ]]; then
+            summary=$(cargo metadata --no-deps --format-version 1 \
+              | jq -r --arg crates "$CRATES" '.packages[] | select(.name | IN($crates | split(" ")[])) | "\(.name) \(.version)"')
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            git commit -m "chore: release" -m "$summary"
+            git push origin HEAD:main
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Plan
+        id: plan
+        run: |
+          metadata=$(cargo metadata --no-deps --format-version 1)
+          release=false
+          engines=false
+          for crate in $CRATES; do
+            version=$(jq -r --arg c "$crate" '.packages[] | select(.name == $c) | .version' <<< "$metadata")
+            if ! curl -sf -A "rusty_hermes-release" "https://crates.io/api/v1/crates/$crate/$version" > /dev/null; then
+              echo "$crate $version is unpublished."
+              release=true
+              if [[ $crate == libhermes-sys ]]; then engines=true; fi
+            fi
+          done
+          if [[ $release == false ]]; then echo "Nothing to release."; fi
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "engines=$engines" >> "$GITHUB_OUTPUT"
+
+  engines:
+    needs: version
+    if: needs.version.outputs.engines == 'true'
+    uses: ./.github/workflows/prebuilt.yml
+    with:
+      ref: ${{ needs.version.outputs.sha }}
+
+  publish:
+    needs: [version, engines]
+    if: >-
+      always() && needs.version.result == 'success' &&
+      needs.version.outputs.release == 'true' &&
+      (needs.engines.result == 'success' || needs.engines.result == 'skipped')
+    runs-on: ubuntu-24.04
+    # crates.io trusted publishing accepts only this workflow file in this
+    # environment, whose deployment branches are limited to main.
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+      - run: rustup update stable
+      - if: needs.engines.result == 'success'
+        uses: actions/download-artifact@v5
+        with:
+          path: dist
+          merge-multiple: true
+      # The published libhermes-sys checks downloaded engines against these.
+      - name: Add the engine checksums
+        if: needs.engines.result == 'success'
+        run: cat dist/SHA256SUMS >> libhermes-sys/prebuilt.sha256
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+      - name: Release and publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.version.outputs.sha }}
+        run: |
+          metadata=$(cargo metadata --no-deps --format-version 1)
+          for crate in $CRATES; do
+            version=$(jq -r --arg c "$crate" '.packages[] | select(.name == $c) | .version' <<< "$metadata")
+            if curl -sf -A "rusty_hermes-release" "https://crates.io/api/v1/crates/$crate/$version" > /dev/null; then
+              echo "$crate $version is already on crates.io"
+              continue
+            fi
+            tag="$crate/v$version"
+            dir=$(jq -r --arg c "$crate" '.packages[] | select(.name == $c) | .manifest_path' <<< "$metadata" | xargs dirname)
+            # This version's section of the changelog, if it has one.
+            notes=$(awk -v v="## $version" '$0 == v {on = 1; next} /^## / {on = 0} on' "$dir/CHANGELOG.md" 2> /dev/null || true)
+            assets=()
+            latest=false
+            if [[ $crate == libhermes-sys ]]; then assets=(dist/*); fi
+            if [[ $crate == rusty_hermes ]]; then latest=true; fi
+            # The GitHub release comes first: libhermes-sys's carries the
+            # engines, which `cargo publish` downloads to verify the crate.
+            if gh release view "$tag" > /dev/null 2>&1; then
+              if (( ${#assets[@]} )); then gh release upload "$tag" "${assets[@]}" --clobber; fi
+            else
+              gh release create "$tag" --target "$SHA" --title "$crate $version" \
+                --notes "${notes:-Release $version}" --latest="$latest" "${assets[@]}"
+            fi
+            cargo publish -p "$crate" --allow-dirty
+          done
