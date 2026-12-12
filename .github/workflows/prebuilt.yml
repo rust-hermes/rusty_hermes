@@ -90,11 +90,14 @@ jobs:
         run: |
           ci/package-prebuilt.sh dist
           echo "name=$(basename dist/*.tar.gz .tar.gz)" >> "$GITHUB_OUTPUT"
-      # The test suite against the packed engine, as a user would get it.
+      # The test suite against the packed engine, as a user would get it. It
+      # runs in the release profile of the engine build above because a few
+      # tests compile bytecode with the `hermesc` they find in that build;
+      # the engine itself is linked from the packed archive.
       - name: Test the prebuilt engine
         run: |
           export RUSTY_HERMES_ARCHIVE="$PWD/dist/${{ steps.package.outputs.name }}.tar.gz"
-          cargo test -p rusty_hermes --target ${{ matrix.target }} --features "${{ matrix.features }}"
+          cargo test -p rusty_hermes --release --target ${{ matrix.target }} --features "${{ matrix.features }}"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.package.outputs.name }}
@@ -124,13 +127,16 @@ jobs:
         run: |
           sha256sum *.tar.gz | tee SHA256SUMS
           cat SHA256SUMS >> "$GITHUB_WORKSPACE/libhermes-sys/prebuilt.sha256"
-      - name: Test with a downloaded engine
+      # An example rather than the test suite, which needs a `hermesc` from a
+      # source build; the build jobs already ran the suite on every engine.
+      - name: Run with a downloaded engine
         env:
           RUSTY_HERMES_FROM_SOURCE: "0"
           RUSTY_HERMES_CACHE_DIR: ${{ runner.temp }}/rusty_hermes
         run: |
           export RUSTY_HERMES_MIRROR="file://$PWD/mirror"
-          cargo test -p rusty_hermes
+          cargo run -p rusty_hermes --example hello
+          test -f "$RUSTY_HERMES_CACHE_DIR"/libhermes-*-x86_64-unknown-linux-gnu.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: SHA256SUMS
