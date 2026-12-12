@@ -1,0 +1,5 @@
+error: #[hermes_op] functions cannot have an explicit ABI
+ --> tests/ui/op_extern.rs:4:1
+  |
+4 | extern "C" fn ffi(p: f64) -> f64 {
+  | ^^^^^^^^^^

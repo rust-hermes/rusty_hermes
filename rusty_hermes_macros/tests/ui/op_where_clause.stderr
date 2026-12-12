@@ -1,0 +1,6 @@
+error: #[hermes_op] functions cannot have a `where` clause
+ --> tests/ui/op_where_clause.rs:5:1
+  |
+5 | / where
+6 | |     f64: Copy,
+  | |______________^
