@@ -1,22 +1,25 @@
 name: Prebuilt engines
 # Builds the prebuilt Hermes engines that libhermes-sys downloads and tests
-# each one. Run by hand from `main` with `publish` checked, it also publishes
-# them as the GitHub release `libhermes-sys/v<version>`, tagging the commit it
-# ran on. Any other run is a dry run that publishes nothing. See RELEASING.md.
+# each one. Called by the Release workflow with `publish` when a release PR is
+# merged, it also publishes them as the GitHub release
+# `libhermes-sys/v<version>`, tagging the commit it ran on. Run by hand or on a
+# pull request, it is a dry run that publishes nothing. See RELEASING.md.
 on:
-  workflow_dispatch:
+  workflow_call:
     inputs:
       publish:
         description: Publish the engines as the release libhermes-sys/v<version>
         type: boolean
         default: false
+  workflow_dispatch:
   pull_request:
     paths:
       - .github/workflows/prebuilt.yml
       - ci/package-prebuilt.sh
       - libhermes-sys/build.rs
+# A publishing run has its own group, so no dry run can cancel it.
 concurrency:
-  group: prebuilt-${{ github.ref }}
+  group: prebuilt-${{ github.ref }}-${{ inputs.publish && 'publish' || 'dry-run' }}
   cancel-in-progress: ${{ !inputs.publish }}
 permissions:
   contents: read
@@ -147,7 +150,7 @@ jobs:
           path: mirror/libhermes-sys/v${{ steps.version.outputs.version }}/SHA256SUMS
 
   release:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    if: inputs.publish
     needs: check-download
     runs-on: ubuntu-24.04
     permissions:
@@ -172,5 +175,5 @@ jobs:
           gh release create "libhermes-sys/v${{ needs.check-download.outputs.version }}" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
             --title "libhermes-sys ${{ needs.check-download.outputs.version }} prebuilt engines" \
-            --notes "Prebuilt Hermes engines downloaded by libhermes-sys ${{ needs.check-download.outputs.version }}. Copy SHA256SUMS into libhermes-sys/prebuilt.sha256 before publishing the crate (see RELEASING.md)." \
+            --notes "Prebuilt Hermes engines downloaded by libhermes-sys ${{ needs.check-download.outputs.version }}, with their SHA256SUMS." \
             dist/*.tar.gz dist/SHA256SUMS

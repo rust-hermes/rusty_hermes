@@ -1,0 +1,22 @@
+# release-plz keeps a release PR open with the next versions and changelogs,
+# worked out from Conventional Commits, and publishes when that PR is merged.
+# The Release workflow (.github/workflows/release.yml) runs it. See RELEASING.md.
+
+[workspace]
+# Publish only when a release PR is merged, not on every push to main.
+release_always = false
+git_tag_name = "{{ package }}-v{{ version }}"
+
+[[package]]
+name = "libhermes-sys"
+# The Prebuilt engines workflow creates this package's tag and GitHub release,
+# carrying the engines, before the crate is published.
+git_tag_enable = false
+git_release_enable = false
+# The engine checksums are written into prebuilt.sha256 just before
+# publishing, so the working tree is dirty then.
+publish_allow_dirty = true
+
+[[package]]
+name = "downstream"
+release = false
