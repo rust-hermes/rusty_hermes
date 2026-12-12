@@ -131,6 +131,9 @@ void hermes__Free(void* ptr) {
 
 // Flatten an engine configuration into the C struct. The tripwire callback
 // cannot be represented and is left unset.
+// C++ linkage for this helper, which can throw: MSVC's /EHsc assumes that
+// functions with C linkage never do, and drops the handlers around them.
+extern "C++" {
 static void fill_config(
     const ::hermes::vm::RuntimeConfig& def,
     struct HermesRuntimeConfig* out) {
@@ -203,6 +206,7 @@ static void fill_config(
   out->gc_tripwire_user_data = nullptr;
   out->gc_tripwire_finalizer = nullptr;
 }
+} // extern "C++"
 
 void hermes__RuntimeConfig__Default(struct HermesRuntimeConfig* out) {
   fill_config(::hermes::vm::RuntimeConfig(), out);
@@ -249,6 +253,9 @@ int hermes__GCTripwireContext__CreateSnapshotToFile(
 // Runtime lifecycle
 // ---------------------------------------------------------------------------
 
+// C++ linkage for this helper, which can throw: MSVC's /EHsc assumes that
+// functions with C linkage never do, and drops the handlers around them.
+extern "C++" {
 static HermesRt* finish_new_runtime(
     std::unique_ptr<facebook::hermes::HermesRuntime> runtime) {
   std::unique_ptr<HermesRt> hrt(new HermesRt());
@@ -261,6 +268,7 @@ static HermesRt* finish_new_runtime(
           .getPropertyAsFunction(r, "keys"));
   return hrt.release();
 }
+} // extern "C++"
 
 HermesRt* hermes__Runtime__New(void) {
   try {
@@ -435,11 +443,18 @@ struct CRuntimeData {
 
 // Hermes keeps runtime data in a DenseMap that reserves these two UUIDs as
 // its empty and tombstone keys (UUIDInfo in hermes.cpp).
+// C++ linkage for this helper, which can throw: MSVC's /EHsc assumes that
+// functions with C linkage never do, and drops the handlers around them.
+extern "C++" {
 static bool runtime_data_key_is_reserved(uint64_t hi, uint64_t lo) {
   return (hi == 0 && lo == 0) ||
       (hi == UINT64_MAX && lo == 0xFFFF0FFFFFFFFFFFull);
 }
+} // extern "C++"
 
+// C++ linkage for this helper, which can throw: MSVC's /EHsc assumes that
+// functions with C linkage never do, and drops the handlers around them.
+extern "C++" {
 static jsi::UUID runtime_data_uuid(uint64_t hi, uint64_t lo) {
   return jsi::UUID(
       static_cast<uint32_t>(hi >> 32),
@@ -448,14 +463,19 @@ static jsi::UUID runtime_data_uuid(uint64_t hi, uint64_t lo) {
       static_cast<uint16_t>(lo >> 48),
       lo & 0xFFFFFFFFFFFFull);
 }
+} // extern "C++"
 
 // The slot stored under the key, or null. Every entry in the map was put
 // there by hermes__Runtime__SetData: nothing else can reach the jsi::Runtime.
+// C++ linkage for this helper, which can throw: MSVC's /EHsc assumes that
+// functions with C linkage never do, and drops the handlers around them.
+extern "C++" {
 static CRuntimeData* runtime_data_slot(HermesRt* hrt, uint64_t hi, uint64_t lo) {
   if (hrt->deleting || runtime_data_key_is_reserved(hi, lo)) return nullptr;
   return static_cast<CRuntimeData*>(const_cast<void*>(
       rt(hrt).getRuntimeDataImpl(runtime_data_uuid(hi, lo))));
 }
+} // extern "C++"
 
 bool hermes__Runtime__SetData(
     HermesRt* hrt,
