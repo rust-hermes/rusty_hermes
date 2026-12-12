@@ -2,14 +2,13 @@ use rusty_hermes::{Error, Function, Object, Runtime, Value};
 
 fn point(rt: &Runtime) -> Function<'_> {
     Function::from_constructor(rt, "Point", 2, |rt, this, args| {
-        let this = this.duplicate().into_object()?;
+        let this = this.duplicate()?.into_object()?;
         let arg = |i: usize| {
             args.get(i)
-                .map(Value::duplicate)
-                .unwrap_or_else(|| Value::undefined(rt))
+                .map_or(Ok(Value::undefined(rt)), Value::duplicate)
         };
-        this.set("x", arg(0))?;
-        this.set("y", arg(1))?;
+        this.set("x", arg(0)?)?;
+        this.set("y", arg(1)?)?;
         Ok(Value::undefined(rt))
     })
     .unwrap()
@@ -76,8 +75,8 @@ fn subclasses_get_the_derived_prototype() {
 fn a_returned_object_replaces_this() {
     let rt = Runtime::new().unwrap();
     let boxed = Function::from_constructor(&rt, "Boxed", 1, |rt, _this, args| {
-        let inner = Object::new(rt);
-        inner.set("inner", args[0].duplicate())?;
+        let inner = Object::new(rt)?;
+        inner.set("inner", &args[0])?;
         Ok(inner.into())
     })
     .unwrap();

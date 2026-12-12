@@ -61,7 +61,7 @@ fn try_expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                             let payload = build(&v.shape);
                             quote! {{
                                 let __payload = #payload?;
-                                let __outer = ::rusty_hermes::Object::new(rt);
+                                let __outer = ::rusty_hermes::Object::new(rt)?;
                                 __outer.set(#name, __payload)?;
                                 ::core::result::Result::Ok(__outer.into())
                             }}
@@ -142,7 +142,7 @@ fn build(shape: &Shape) -> TokenStream {
                     quote! { __obj.set(#key, ::rusty_hermes::IntoJs::into_js(#b, rt)?)?; }
                 });
             quote! {{
-                let __obj = ::rusty_hermes::Object::new(rt);
+                let __obj = ::rusty_hermes::Object::new(rt)?;
                 #(#sets)*
                 ::core::result::Result::<::rusty_hermes::Value<'rt>, ::rusty_hermes::Error>::Ok(__obj.into())
             }}

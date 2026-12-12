@@ -70,9 +70,7 @@ impl Persistent {
 
     fn check(&self, rt: &Runtime) -> Result<()> {
         if !ptr::eq(self.rt, rt.raw) {
-            return Err(Error::RuntimeError(
-                "value belongs to a different runtime".into(),
-            ));
+            return Err(Error::WrongRuntime);
         }
         if !self.is_alive() {
             return Err(Error::RuntimeError(

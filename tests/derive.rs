@@ -585,7 +585,7 @@ fn skip_with_default_path() {
     }
     .into_js(&rt)
     .unwrap();
-    assert_eq!(json(&rt, val.duplicate()), r#"{"kept":1}"#);
+    assert_eq!(json(&rt, val.duplicate().unwrap()), r#"{"kept":1}"#);
     assert_eq!(
         SkipWithDefaultPath::from_js(&rt, &val).unwrap(),
         SkipWithDefaultPath {
@@ -657,8 +657,8 @@ fn enum_rename_attributes() {
     for src in ["'KeyDown'", "({MouseClick: {x: 3}})"] {
         let v = rt.eval(src).unwrap();
         match Event::from_js(&rt, &v) {
-            Err(rusty_hermes::Error::RuntimeError(msg)) => {
-                assert!(msg.contains("unknown variant"), "{msg}")
+            Err(rusty_hermes::Error::UnknownVariant(name)) => {
+                assert!(name == "KeyDown" || name == "MouseClick", "{name}")
             }
             other => panic!("{src}: unexpected {other:?}"),
         }

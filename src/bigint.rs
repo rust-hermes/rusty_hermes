@@ -4,7 +4,7 @@ use libhermes_sys::*;
 
 use crate::error::{Error, Result};
 use crate::value::impl_handle;
-use crate::{JsString, Runtime, expect_handle, handle_result};
+use crate::{JsString, Runtime, handle_result};
 
 /// A JavaScript BigInt handle.
 pub struct BigInt<'rt> {
@@ -15,26 +15,24 @@ pub struct BigInt<'rt> {
 impl<'rt> BigInt<'rt> {
     /// Create a BigInt from an `i64`.
     ///
-    /// # Panics
-    /// Only if the engine cannot allocate the value.
-    pub fn from_i64(rt: &'rt Runtime, val: i64) -> Self {
+    /// Fails only if the engine cannot allocate the value.
+    pub fn from_i64(rt: &'rt Runtime, val: i64) -> Result<Self> {
         let pv = unsafe { hermes__BigInt__FromInt64(rt.raw, val) };
-        BigInt {
-            pv: expect_handle(rt, pv, "BigInt::from_i64"),
+        Ok(BigInt {
+            pv: handle_result(rt, pv, "BigInt::from_i64")?,
             rt,
-        }
+        })
     }
 
     /// Create a BigInt from a `u64`.
     ///
-    /// # Panics
-    /// Only if the engine cannot allocate the value.
-    pub fn from_u64(rt: &'rt Runtime, val: u64) -> Self {
+    /// Fails only if the engine cannot allocate the value.
+    pub fn from_u64(rt: &'rt Runtime, val: u64) -> Result<Self> {
         let pv = unsafe { hermes__BigInt__FromUint64(rt.raw, val) };
-        BigInt {
-            pv: expect_handle(rt, pv, "BigInt::from_u64"),
+        Ok(BigInt {
+            pv: handle_result(rt, pv, "BigInt::from_u64")?,
             rt,
-        }
+        })
     }
 
     pub fn is_i64(&self) -> bool {
@@ -101,22 +99,6 @@ impl<'rt> BigInt<'rt> {
             rt: self.rt,
         })
     }
-
-    /// Check strict equality with another BigInt. BigInts from different
-    /// runtimes are never equal.
-    pub fn strict_equals(&self, other: &BigInt<'rt>) -> bool {
-        std::ptr::eq(self.rt.raw, other.rt.raw)
-            && crate::error::clear_pending(self.rt.raw, unsafe {
-                hermes__BigInt__StrictEquals(self.rt.raw, self.pv, other.pv)
-            })
-    }
-
-    /// Get the unique ID for this BigInt (Hermes-specific).
-    pub fn unique_id(&self) -> u64 {
-        crate::error::clear_pending(self.rt.raw, unsafe {
-            hermes__BigInt__GetUniqueID(self.rt.raw, self.pv)
-        })
-    }
 }
 
 impl_handle!(
@@ -124,11 +106,8 @@ impl_handle!(
     "BigInt",
     HermesValueKind_BigInt,
     hermes__BigInt__Release,
-    into_bigint
+    into_bigint,
+    strict_equals = hermes__BigInt__StrictEquals,
+    unique_id = hermes__BigInt__GetUniqueID,
+    debug = pointer
 );
-
-impl std::fmt::Debug for BigInt<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "BigInt({:?})", self.pv)
-    }
-}

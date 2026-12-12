@@ -118,7 +118,7 @@ fn memory_pressure_on_proxy_is_an_error_not_an_abort() {
 #[test]
 fn bigint_bad_radix_is_a_range_error() {
     let rt = Runtime::new().unwrap();
-    let bi = BigInt::from_i64(&rt, 5);
+    let bi = BigInt::from_i64(&rt, 5).unwrap();
     match bi.to_js_string(1).unwrap_err() {
         Error::JsException { name, .. } => assert_eq!(name.as_deref(), Some("RangeError")),
         other => panic!("unexpected {other:?}"),
@@ -260,7 +260,7 @@ fn closures_capture_state_and_throw_errors() {
 fn closure_receives_this() {
     let rt = Runtime::new().unwrap();
     let f = Function::from_closure(&rt, "whoami", 0, |_rt, this, _args| {
-        this.duplicate().into_object()?.get("id")
+        this.duplicate()?.into_object()?.get("id")
     })
     .unwrap();
     rt.global().set("whoami", f).unwrap();

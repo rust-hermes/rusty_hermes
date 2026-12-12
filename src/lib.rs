@@ -46,6 +46,7 @@
 mod array;
 mod array_buffer;
 mod bigint;
+mod callback;
 mod convert;
 mod deferred;
 mod error;
@@ -57,6 +58,7 @@ mod object;
 mod persistent;
 mod prepared_js;
 mod promise;
+mod property_key;
 mod propnameid;
 mod runtime_data;
 mod string;
@@ -71,12 +73,13 @@ pub use bigint::BigInt;
 pub use convert::{FromJs, IntoJs};
 pub use error::{Error, JsErrorKind, Result};
 pub use event_loop::{EventLoopControl, Task};
-pub use function::{Function, HostFn};
+pub use function::{Function, HostFn, This};
 pub use instrumentation::{HeapSnapshotOptions, HeapStatsUpdate};
 pub use object::{HostObject, Object};
 pub use persistent::Persistent;
 pub use prepared_js::PreparedJavaScript;
 pub use promise::PromiseRejectionTracker;
+pub use property_key::PropertyKey;
 pub use propnameid::PropNameId;
 pub use runtime_data::RuntimeDataKey;
 pub use rusty_hermes_macros::{FromJs, IntoJs, hermes_op};
@@ -112,13 +115,28 @@ pub mod __private {
 
     pub use libhermes_sys::{HermesRt, HermesValue};
 
-    pub use crate::function::{FromJsArg, IntoJsRet};
-    use crate::{Error, Function, Result, Runtime};
+    pub use crate::function::{FromJsArg, IntoJsRet, OpArgs};
+    use crate::{Error, Function, Result, Runtime, Value};
     use libhermes_sys::HermesHostFunctionCallback;
 
-    /// Return an undefined `HermesValue` (used as default for missing args).
-    pub fn undefined_value() -> HermesValue {
-        crate::value::UNDEFINED
+    /// Run an op's `invoke` function as a host function callback: the shared
+    /// wrapper borrows `this` and the arguments, catches panics, throws
+    /// errors into JavaScript and checks the returned value's runtime.
+    ///
+    /// # Safety
+    /// The arguments must be those the binding passed to the op's
+    /// [`HermesHostFunctionCallback`].
+    pub unsafe fn call_op<F>(
+        rt: *mut HermesRt,
+        this: *const HermesValue,
+        args: *const HermesValue,
+        argc: usize,
+        invoke: F,
+    ) -> HermesValue
+    where
+        F: for<'a> FnOnce(&'a Runtime, &Value<'a>, &[Value<'a>]) -> Result<Value<'a>>,
+    {
+        unsafe { crate::callback::call_host_function(rt, this, args, argc, invoke) }
     }
 
     /// Borrow the argument array passed to a host function callback.
@@ -141,7 +159,7 @@ pub mod __private {
     /// `rt` must be the runtime the callback was invoked on.
     pub unsafe fn throw_error(rt: *mut HermesRt, err: &Error) -> HermesValue {
         crate::throw_error_raw(rt, err);
-        undefined_value()
+        crate::value::UNDEFINED
     }
 
     /// Convert a caught panic payload into a pending JS error.
@@ -250,9 +268,7 @@ pub(crate) fn same_runtime(a: &Runtime, b: &Runtime) -> Result<()> {
     if std::ptr::eq(a.raw, b.raw) {
         Ok(())
     } else {
-        Err(Error::RuntimeError(
-            "value belongs to a different runtime".into(),
-        ))
+        Err(Error::WrongRuntime)
     }
 }
 
@@ -383,10 +399,10 @@ impl TripwireContext<'_> {
         if code == 0 {
             Ok(())
         } else {
-            Err(Error::RuntimeError(format!(
-                "failed to write a heap snapshot to {path}: {}",
-                std::io::Error::from_raw_os_error(code)
-            )))
+            Err(Error::io(
+                format_args!("failed to write a heap snapshot to {path}"),
+                &std::io::Error::from_raw_os_error(code),
+            ))
         }
     }
 }
@@ -1115,7 +1131,7 @@ impl Runtime {
         let copy = value.duplicate();
         let mut raw = value.into_raw();
         unsafe { hermes__Runtime__SetLastException(self.raw, &mut raw) };
-        Some(copy)
+        copy.ok()
     }
 
     // -- GC -----------------------------------------------------------------------
@@ -1241,7 +1257,7 @@ impl Runtime {
     /// engine was built without the profiler, as on WebAssembly.
     pub fn enable_sampling_profiler_with_rate(hz: f64) -> Result<()> {
         if !(hz.is_finite() && hz > 0.0 && (1.0 / hz).is_finite()) {
-            return Err(Error::RuntimeError(format!(
+            return Err(Error::InvalidArgument(format!(
                 "sampling profiler rate must be finite and positive, got {hz}"
             )));
         }
@@ -1262,7 +1278,7 @@ impl Runtime {
     /// Dump the sampled profiler trace to a file.
     pub fn dump_sampled_trace_to_file(filename: &str) -> Result<()> {
         let c_str = std::ffi::CString::new(filename)
-            .map_err(|_| Error::RuntimeError("filename contains a NUL byte".into()))?;
+            .map_err(|_| Error::InvalidArgument("filename contains a NUL byte".into()))?;
         if unsafe { hermes__DumpSampledTraceToFile(c_str.as_ptr()) } {
             Ok(())
         } else {

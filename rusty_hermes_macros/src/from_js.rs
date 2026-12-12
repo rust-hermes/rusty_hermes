@@ -49,7 +49,7 @@ fn construct(path: &TokenStream, shape: &Shape, value: &TokenStream) -> TokenStr
         Shape::Named(fields) => {
             let inits = fields.iter().map(field_init);
             quote! {{
-                let __obj = #value.duplicate().into_object()?;
+                let __obj = #value.duplicate()?.into_object()?;
                 ::core::result::Result::Ok(#path { #(#inits)* })
             }}
         }
@@ -61,7 +61,7 @@ fn construct(path: &TokenStream, shape: &Shape, value: &TokenStream) -> TokenStr
                 quote! { ::rusty_hermes::FromJs::from_js(rt, &__arr.get(#i)?)?, }
             });
             quote! {{
-                let __arr = #value.duplicate().into_array()?;
+                let __arr = #value.duplicate()?.into_array()?;
                 ::core::result::Result::Ok(#path(#(#elems)*))
             }}
         }
@@ -121,12 +121,10 @@ fn expand_enum(data: &syn::DataEnum, container: &ContainerAttrs) -> syn::Result<
     let string_branch = (!units.is_empty()).then(|| {
         quote! {
             ::rusty_hermes::ValueKind::String => {
-                let __name = value.duplicate().into_string()?.to_rust_string()?;
+                let __name = value.duplicate()?.into_string()?.to_rust_string()?;
                 match __name.as_str() {
                     #(#unit_arms)*
-                    other => ::core::result::Result::Err(::rusty_hermes::Error::RuntimeError(
-                        ::std::format!("unknown variant: {}", other)
-                    )),
+                    other => ::core::result::Result::Err(::rusty_hermes::Error::UnknownVariant(other.to_string())),
                 }
             }
         }
@@ -137,7 +135,7 @@ fn expand_enum(data: &syn::DataEnum, container: &ContainerAttrs) -> syn::Result<
     let object_branch = (!others.is_empty()).then(|| {
         quote! {
             ::rusty_hermes::ValueKind::Object => {
-                let __obj = value.duplicate().into_object()?;
+                let __obj = value.duplicate()?.into_object()?;
                 let __names = __obj.keys()?;
                 let __count = __names.len()?;
                 if __count != 1 {
@@ -146,13 +144,11 @@ fn expand_enum(data: &syn::DataEnum, container: &ContainerAttrs) -> syn::Result<
                     ));
                 }
                 let __key = __names.get(0)?;
-                let __payload = __obj.get_with_value(&__key)?;
+                let __payload = __obj.get(&__key)?;
                 let __name = __key.into_string()?.to_rust_string()?;
                 match __name.as_str() {
                     #(#object_arms)*
-                    other => ::core::result::Result::Err(::rusty_hermes::Error::RuntimeError(
-                        ::std::format!("unknown variant: {}", other)
-                    )),
+                    other => ::core::result::Result::Err(::rusty_hermes::Error::UnknownVariant(other.to_string())),
                 }
             }
         }

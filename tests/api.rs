@@ -322,7 +322,7 @@ fn js_string_operations() {
     assert!(s1.strict_equals(&s2));
     assert!(!s1.strict_equals(&s3));
     assert_eq!(s1.to_rust_string().unwrap(), "hello");
-    assert!(s1.duplicate().strict_equals(&s1));
+    assert!(s1.duplicate().unwrap().strict_equals(&s1));
 }
 
 #[test]
@@ -394,12 +394,12 @@ fn value_duplicate() {
     let rt = Runtime::new().unwrap();
     // Primitive
     let v1 = rt.eval("42").unwrap();
-    let v2 = v1.duplicate();
+    let v2 = v1.duplicate().unwrap();
     assert_eq!(v2.as_number(), Some(42.0));
 
     // String (pointer type)
     let s1 = rt.eval("'hello'").unwrap();
-    let s2 = s1.duplicate();
+    let s2 = s1.duplicate().unwrap();
     assert!(s1.strict_equals(&s2));
 }
 
@@ -426,14 +426,14 @@ fn value_from_js_clone_pointer() {
 #[test]
 fn bigint_operations() {
     let rt = Runtime::new().unwrap();
-    let bi = BigInt::from_i64(&rt, -42);
+    let bi = BigInt::from_i64(&rt, -42).unwrap();
     assert!(bi.is_i64());
     assert_eq!(bi.truncate_to_i64(), -42);
 
     let s = bi.to_js_string(10).unwrap();
     assert_eq!(s.to_rust_string().unwrap(), "-42");
 
-    let bi2 = BigInt::from_u64(&rt, 100);
+    let bi2 = BigInt::from_u64(&rt, 100).unwrap();
     assert!(bi2.is_u64());
     assert_eq!(bi2.truncate_to_u64(), 100);
 
@@ -444,12 +444,12 @@ fn bigint_operations() {
 #[test]
 fn bigint_strict_equals() {
     let rt = Runtime::new().unwrap();
-    let a = BigInt::from_i64(&rt, 42);
-    let b = BigInt::from_i64(&rt, 42);
-    let c = BigInt::from_i64(&rt, 99);
+    let a = BigInt::from_i64(&rt, 42).unwrap();
+    let b = BigInt::from_i64(&rt, 42).unwrap();
+    let c = BigInt::from_i64(&rt, 99).unwrap();
     assert!(a.strict_equals(&b));
     assert!(!a.strict_equals(&c));
-    assert!(a.duplicate().strict_equals(&a));
+    assert!(a.duplicate().unwrap().strict_equals(&a));
 }
 
 #[test]
@@ -469,14 +469,14 @@ fn function_call_with_this() {
 #[test]
 fn object_external_memory_pressure() {
     let rt = Runtime::new().unwrap();
-    let obj = Object::new(&rt);
+    let obj = Object::new(&rt).unwrap();
     obj.set_external_memory_pressure(1024).unwrap();
 }
 
 #[test]
 fn object_native_state_typed() {
     let rt = Runtime::new().unwrap();
-    let obj = Object::new(&rt);
+    let obj = Object::new(&rt).unwrap();
 
     assert!(!obj.has_native_state());
     assert!(obj.native_state::<u64>().is_none());
@@ -514,7 +514,7 @@ fn object_native_state_typed() {
 #[test]
 fn object_native_state_raw() {
     let rt = Runtime::new().unwrap();
-    let obj = Object::new(&rt);
+    let obj = Object::new(&rt).unwrap();
 
     unsafe extern "C" fn free_u64(data: *mut std::ffi::c_void) {
         drop(unsafe { Box::from_raw(data as *mut u64) });
@@ -533,7 +533,7 @@ fn object_native_state_raw() {
 #[test]
 fn object_is_host_object() {
     let rt = Runtime::new().unwrap();
-    let obj = Object::new(&rt);
+    let obj = Object::new(&rt).unwrap();
     assert!(!obj.is_host_object());
     assert!(obj.host_object_data().is_none());
 }
@@ -613,7 +613,7 @@ fn array_buffer_into_value() {
 #[test]
 fn weak_object_lock() {
     let rt = Runtime::new().unwrap();
-    let obj = Object::new(&rt);
+    let obj = Object::new(&rt).unwrap();
     let weak = WeakObject::new(&rt, &obj).unwrap();
     // Object is still alive, so lock should succeed
     let locked = weak.lock().unwrap();
@@ -705,13 +705,13 @@ fn drain_microtasks() {
 #[test]
 fn object_get_set_with_propname() {
     let rt = Runtime::new().unwrap();
-    let obj = Object::new(&rt);
+    let obj = Object::new(&rt).unwrap();
     let key = PropNameId::from_utf8(&rt, "myProp").unwrap();
 
-    obj.set_with_propname(&key, 99.0).unwrap();
-    assert!(obj.has_with_propname(&key).unwrap());
+    obj.set(&key, 99.0).unwrap();
+    assert!(obj.has(&key).unwrap());
 
-    let val = obj.get_with_propname(&key).unwrap();
+    let val = obj.get(&key).unwrap();
     assert_eq!(val.as_number(), Some(99.0));
 }
 
@@ -760,7 +760,7 @@ fn host_object_create_raw() {
 #[test]
 fn delete_property() {
     let rt = Runtime::new().unwrap();
-    let obj = Object::new(&rt);
+    let obj = Object::new(&rt).unwrap();
     obj.set("foo", 1.0).unwrap();
     assert!(obj.has("foo").unwrap());
     obj.delete("foo").unwrap();
@@ -770,21 +770,21 @@ fn delete_property() {
 #[test]
 fn delete_property_with_propname() {
     let rt = Runtime::new().unwrap();
-    let obj = Object::new(&rt);
+    let obj = Object::new(&rt).unwrap();
     let key = PropNameId::from_utf8(&rt, "bar").unwrap();
     obj.set("bar", 2.0).unwrap();
     assert!(obj.has("bar").unwrap());
-    obj.delete_with_propname(&key).unwrap();
+    obj.delete(&key).unwrap();
     assert!(!obj.has("bar").unwrap());
 }
 
 #[test]
 fn delete_property_with_value() {
     let rt = Runtime::new().unwrap();
-    let obj = Object::new(&rt);
+    let obj = Object::new(&rt).unwrap();
     obj.set("baz", 3.0).unwrap();
     let key = Value::from(JsString::new(&rt, "baz").unwrap());
-    obj.delete_with_value(&key).unwrap();
+    obj.delete(&key).unwrap();
     assert!(!obj.has("baz").unwrap());
 }
 
@@ -796,20 +796,122 @@ fn computed_property_access() {
     let obj: Object = val.into_object().unwrap();
 
     let key = Value::from_number(&rt, 1.0);
-    let elem = obj.get_with_value(&key).unwrap();
+    let elem = obj.get(&key).unwrap();
     assert_eq!(elem.as_number(), Some(20.0));
 
-    assert!(obj.has_with_value(&key).unwrap());
+    assert!(obj.has(&key).unwrap());
 
-    obj.set_with_value(&key, 99.0).unwrap();
-    let updated = obj.get_with_value(&key).unwrap();
+    obj.set(&key, 99.0).unwrap();
+    let updated = obj.get(&key).unwrap();
     assert_eq!(updated.as_number(), Some(99.0));
+}
+
+#[test]
+fn property_keys_of_every_kind() {
+    let rt = Runtime::new().unwrap();
+    let obj = Object::new(&rt).unwrap();
+    // UTF-8 text, borrowed and owned.
+    obj.set("a", 1).unwrap();
+    let owned = String::from("b");
+    obj.set(&owned, 2).unwrap();
+    obj.set(owned.clone(), 3).unwrap();
+    assert_eq!(obj.get("b").unwrap().as_number(), Some(3.0));
+    // A JS string handle.
+    let js = JsString::new(&rt, "a").unwrap();
+    assert_eq!(obj.get(&js).unwrap().as_number(), Some(1.0));
+    // An index, which names the same property as its string form.
+    obj.set(7u32, "seven").unwrap();
+    assert!(obj.has("7").unwrap());
+    obj.set(0, "zero").unwrap();
+    assert_eq!(obj.get("0").unwrap().to_rust_string().unwrap(), "zero");
+    // A symbol, by reference and through a Value.
+    let sym = rt.eval("Symbol('s')").unwrap().into_symbol().unwrap();
+    obj.set(&sym, 4).unwrap();
+    assert!(!obj.has("s").unwrap());
+    let sym_value: Value = sym.duplicate().unwrap().into();
+    assert_eq!(obj.get(&sym_value).unwrap().as_number(), Some(4.0));
+    obj.delete(sym).unwrap();
+    assert!(!obj.has(&sym_value).unwrap());
+    // The keys reach JavaScript as ordinary properties.
+    rt.global().set("o", &obj).unwrap();
+    assert_eq!(
+        rt.eval("Object.keys(o).join()")
+            .unwrap()
+            .to_rust_string()
+            .unwrap(),
+        "0,7,a,b"
+    );
+}
+
+#[test]
+fn property_keys_from_another_runtime_are_rejected() {
+    let rt = Runtime::new().unwrap();
+    let other = Runtime::new().unwrap();
+    let obj = Object::new(&rt).unwrap();
+    let name = PropNameId::from_utf8(&other, "x").unwrap();
+    let js = JsString::new(&other, "x").unwrap();
+    let value = Value::from_number(&other, 1.0);
+    let sym = other.eval("Symbol()").unwrap().into_symbol().unwrap();
+    assert_eq!(
+        obj.get(&name).unwrap_err(),
+        rusty_hermes::Error::WrongRuntime
+    );
+    assert_eq!(
+        obj.set(&js, 1).unwrap_err(),
+        rusty_hermes::Error::WrongRuntime
+    );
+    assert_eq!(
+        obj.has(&value).unwrap_err(),
+        rusty_hermes::Error::WrongRuntime
+    );
+    assert_eq!(
+        obj.delete(&sym).unwrap_err(),
+        rusty_hermes::Error::WrongRuntime
+    );
+    assert_eq!(
+        rusty_hermes::Error::WrongRuntime.to_string(),
+        "runtime error: value belongs to a different runtime"
+    );
+}
+
+#[test]
+fn every_handle_type_has_strict_equals_unique_id_and_debug() {
+    let rt = Runtime::new().unwrap();
+    let arr = Array::new(&rt, 2).unwrap();
+    let same = arr.duplicate().unwrap();
+    let other = Array::new(&rt, 2).unwrap();
+    assert!(arr.strict_equals(&same));
+    assert!(!arr.strict_equals(&other));
+    assert_eq!(arr.unique_id(), same.unique_id());
+    assert_eq!(format!("{arr:?}"), "Array(len=2)");
+
+    let f = rt
+        .eval("(function f() {})")
+        .unwrap()
+        .into_function()
+        .unwrap();
+    assert!(f.strict_equals(&f.duplicate().unwrap()));
+    assert_ne!(f.unique_id(), 0);
+    assert!(format!("{f:?}").starts_with("Function("));
+
+    let buf = ArrayBuffer::new(&rt, 3).unwrap();
+    assert!(buf.strict_equals(&buf.duplicate().unwrap()));
+    assert_eq!(format!("{buf:?}"), "ArrayBuffer(size=3)");
+
+    let s = JsString::new(&rt, "hi").unwrap();
+    assert_eq!(format!("{s:?}"), "JsString(\"hi\")");
+
+    // Handles from different runtimes are never equal.
+    let rt2 = Runtime::new().unwrap();
+    let a = Object::new(&rt).unwrap();
+    let b = Object::new(&rt2).unwrap();
+    assert!(!a.strict_equals(&b));
 }
 
 #[test]
 fn prototype_operations() {
     let rt = Runtime::new().unwrap();
-    let proto = Object::new(&rt);
+    let proto = Object::new(&rt).unwrap();
     proto.set("inherited", 42.0).unwrap();
 
     let proto_val: Value = proto.into();
@@ -827,8 +929,8 @@ fn prototype_operations() {
 #[test]
 fn set_prototype() {
     let rt = Runtime::new().unwrap();
-    let obj = Object::new(&rt);
-    let new_proto = Object::new(&rt);
+    let obj = Object::new(&rt).unwrap();
+    let new_proto = Object::new(&rt).unwrap();
     new_proto.set("x", 7.0).unwrap();
 
     let proto_val: Value = new_proto.into();
@@ -841,8 +943,8 @@ fn set_prototype() {
 #[test]
 fn object_duplicate_shares_identity() {
     let rt = Runtime::new().unwrap();
-    let a = Object::new(&rt);
-    let b = a.duplicate();
+    let a = Object::new(&rt).unwrap();
+    let b = a.duplicate().unwrap();
     b.set("k", 1.0).unwrap();
     assert_eq!(a.get("k").unwrap().as_number(), Some(1.0));
     assert!(a.strict_equals(&b));
@@ -961,8 +1063,8 @@ fn drain_microtasks_bounded_stops_on_throwing_microtask() {
 #[test]
 fn unique_id_object() {
     let rt = Runtime::new().unwrap();
-    let obj1 = Object::new(&rt);
-    let obj2 = Object::new(&rt);
+    let obj1 = Object::new(&rt).unwrap();
+    let obj2 = Object::new(&rt).unwrap();
     let id1 = obj1.unique_id();
     let id2 = obj2.unique_id();
     assert_ne!(id1, 0);
@@ -997,7 +1099,7 @@ fn unique_id_propnameid() {
 #[test]
 fn bigint_get_int64() {
     let rt = Runtime::new().unwrap();
-    let bi = BigInt::from_i64(&rt, -123);
+    let bi = BigInt::from_i64(&rt, -123).unwrap();
     assert!(bi.is_i64());
     assert_eq!(bi.truncate_to_i64(), -123);
 }
@@ -1018,11 +1120,11 @@ fn bigint_checked_conversions() {
     assert_eq!(zero.as_i64().unwrap(), 0);
     assert_eq!(zero.as_u64().unwrap(), 0);
 
-    let min = BigInt::from_i64(&rt, i64::MIN);
+    let min = BigInt::from_i64(&rt, i64::MIN).unwrap();
     assert_eq!(min.as_i64().unwrap(), i64::MIN);
     assert_range_error(min.as_u64().unwrap_err(), "as_u64");
 
-    let max = BigInt::from_i64(&rt, i64::MAX);
+    let max = BigInt::from_i64(&rt, i64::MAX).unwrap();
     assert_eq!(max.as_i64().unwrap(), i64::MAX);
     assert_eq!(max.as_u64().unwrap(), i64::MAX as u64);
 
@@ -1035,11 +1137,11 @@ fn bigint_checked_conversions() {
     assert_range_error(below_i64.as_i64().unwrap_err(), "as_i64");
     assert_range_error(below_i64.as_u64().unwrap_err(), "as_u64");
 
-    let minus_one = BigInt::from_i64(&rt, -1);
+    let minus_one = BigInt::from_i64(&rt, -1).unwrap();
     assert_eq!(minus_one.as_i64().unwrap(), -1);
     assert_range_error(minus_one.as_u64().unwrap_err(), "as_u64");
 
-    let u64_max = BigInt::from_u64(&rt, u64::MAX);
+    let u64_max = BigInt::from_u64(&rt, u64::MAX).unwrap();
     assert_eq!(u64_max.as_u64().unwrap(), u64::MAX);
     assert_range_error(u64_max.as_i64().unwrap_err(), "as_i64");
 
@@ -1061,8 +1163,8 @@ fn bigint_checked_conversions() {
 #[test]
 fn bigint_unique_id() {
     let rt = Runtime::new().unwrap();
-    let bi1 = BigInt::from_i64(&rt, 100);
-    let bi2 = BigInt::from_i64(&rt, 200);
+    let bi1 = BigInt::from_i64(&rt, 100).unwrap();
+    let bi2 = BigInt::from_i64(&rt, 200).unwrap();
     let id1 = bi1.unique_id();
     let id2 = bi2.unique_id();
     assert_ne!(id1, 0);
@@ -1203,7 +1305,7 @@ fn function_call_as_constructor() {
     rt.eval("function Point(x, y) { this.x = x; this.y = y; }")
         .unwrap();
     let point = rt.global().get("Point").unwrap();
-    let ctor = point.duplicate().into_function().unwrap();
+    let ctor = point.duplicate().unwrap().into_function().unwrap();
     let args = [Value::from_number(&rt, 1.0), Value::from_number(&rt, 2.0)];
     let obj = ctor
         .call_as_constructor(&args)

@@ -1,0 +1,5 @@
+error: #[hermes_op] functions cannot be generic over types or constants (one lifetime parameter is allowed)
+ --> tests/ui/op_const_generic.rs:4:14
+  |
+4 | fn pick<'rt, const N: usize>(a: f64) -> f64 {
+  |              ^^^^^^^^^^^^^^

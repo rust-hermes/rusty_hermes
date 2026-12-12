@@ -125,7 +125,10 @@ fn wide_integers_convert_to_js_only_when_exact() {
     assert!(is_range_error(i64::MAX.into_js(&rt)));
     assert!(is_range_error(u64::MAX.into_js(&rt)));
     // The lossless route for the full range.
-    assert_eq!(BigInt::from_u64(&rt, u64::MAX).as_u64().unwrap(), u64::MAX);
+    assert_eq!(
+        BigInt::from_u64(&rt, u64::MAX).unwrap().as_u64().unwrap(),
+        u64::MAX
+    );
 }
 
 #[test]
@@ -165,7 +168,7 @@ fn mutable_buffer_outlives_a_detach() {
     let memory = buf.try_get_mutable_buffer().unwrap().unwrap();
     let bytes = memory.data();
 
-    rt.global().set("buf", buf.duplicate()).unwrap();
+    rt.global().set("buf", buf.duplicate().unwrap()).unwrap();
     rt.eval("globalThis.moved = buf.transfer()").unwrap();
     for _ in 0..3 {
         rt.collect_garbage("test").unwrap();
@@ -242,7 +245,7 @@ fn gc_owned_rust_values_are_dropped_on_the_runtime_thread() {
         for i in 0..PER_ROUND {
             let object: Value<'_> = match i % 3 {
                 0 => {
-                    let object = Object::new(&rt);
+                    let object = Object::new(&rt).unwrap();
                     object.set_native_state(token()).unwrap();
                     object.into()
                 }
@@ -289,7 +292,7 @@ fn values_parked_by_the_collector_are_dropped_with_the_runtime() {
     let dropped_on = Rc::new(std::cell::RefCell::new(Vec::new()));
     let rt = Runtime::new().unwrap();
     for _ in 0..100 {
-        let object = Object::new(&rt);
+        let object = Object::new(&rt).unwrap();
         object
             .set_native_state(DropThread {
                 dropped_on: dropped_on.clone(),

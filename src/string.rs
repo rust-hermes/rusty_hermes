@@ -406,21 +406,6 @@ impl<'rt> JsString<'rt> {
         )?;
         Ok(len)
     }
-
-    /// JS `===`. Strings from different runtimes are never equal.
-    pub fn strict_equals(&self, other: &JsString<'rt>) -> bool {
-        std::ptr::eq(self.rt.raw, other.rt.raw)
-            && crate::error::clear_pending(self.rt.raw, unsafe {
-                hermes__String__StrictEquals(self.rt.raw, self.pv, other.pv)
-            })
-    }
-
-    /// Get the unique ID for this string (Hermes-specific).
-    pub fn unique_id(&self) -> u64 {
-        crate::error::clear_pending(self.rt.raw, unsafe {
-            hermes__String__GetUniqueID(self.rt.raw, self.pv)
-        })
-    }
 }
 
 impl_handle!(
@@ -428,17 +413,16 @@ impl_handle!(
     "string",
     HermesValueKind_String,
     hermes__String__Release,
-    into_string
-);
-
-impl std::fmt::Debug for JsString<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.to_rust_string() {
+    into_string,
+    strict_equals = hermes__String__StrictEquals,
+    unique_id = hermes__String__GetUniqueID,
+    debug = |this, f| {
+        match this.to_rust_string() {
             Ok(s) => write!(f, "JsString({s:?})"),
             Err(_) => write!(f, "JsString(<error>)"),
         }
     }
-}
+);
 
 #[cfg(test)]
 mod tests {

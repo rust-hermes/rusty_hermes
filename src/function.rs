@@ -1,5 +1,4 @@
 use std::ffi::c_void;
-use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
 
 use libhermes_sys::*;
@@ -27,41 +26,7 @@ unsafe extern "C" fn closure_trampoline(
     user_data: *mut c_void,
 ) -> HermesValue {
     let f = unsafe { &**(user_data as *const Box<HostFn>) };
-    let rt_ref = unsafe { Runtime::borrow_raw(rt) };
-    let this_v = ManuallyDrop::new(Value {
-        raw: unsafe { *this },
-        rt: &rt_ref,
-    });
-    // Borrow the arguments without cloning: ManuallyDrop<Value> is
-    // repr(transparent) over Value, and the C side owns the handles.
-    let borrowed: Vec<ManuallyDrop<Value<'_>>> =
-        unsafe { crate::__private::borrow_args(args, argc) }
-            .iter()
-            .map(|raw| {
-                ManuallyDrop::new(Value {
-                    raw: *raw,
-                    rt: &rt_ref,
-                })
-            })
-            .collect();
-    let args_slice: &[Value<'_>] = unsafe {
-        std::slice::from_raw_parts(borrowed.as_ptr() as *const Value<'_>, borrowed.len())
-    };
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        f(&rt_ref, &this_v, args_slice)
-    })) {
-        Ok(Ok(v)) => match same_runtime(&rt_ref, v.rt) {
-            Ok(()) => v.into_raw(),
-            // A closure that captures a `&'static Runtime` can return one of
-            // its values. Release it on its own runtime and report the error.
-            Err(e) => {
-                drop(v);
-                unsafe { crate::__private::throw_error(rt, &e) }
-            }
-        },
-        Ok(Err(e)) => unsafe { crate::__private::throw_error(rt, &e) },
-        Err(p) => unsafe { crate::__private::throw_panic(rt, p) },
-    }
+    unsafe { crate::callback::call_host_function(rt, this, args, argc, f) }
 }
 
 unsafe extern "C" fn closure_finalizer(user_data: *mut c_void) {
@@ -127,9 +92,9 @@ impl<'rt> Function<'rt> {
     ///
     /// let rt = Runtime::new().unwrap();
     /// let point = Function::from_constructor(&rt, "Point", 2, |rt, this, args| {
-    ///     let this = this.duplicate().into_object()?;
-    ///     this.set("x", args[0].duplicate())?;
-    ///     this.set("y", args[1].duplicate())?;
+    ///     let this = this.duplicate()?.into_object()?;
+    ///     this.set("x", &args[0])?;
+    ///     this.set("y", &args[1])?;
     ///     Ok(Value::undefined(rt))
     /// }).unwrap();
     /// rt.global().set("Point", point).unwrap();
@@ -308,64 +273,180 @@ impl_handle!(
     "function",
     HermesValueKind_Object,
     hermes__Function__Release,
-    into_function
+    into_function,
+    strict_equals = hermes__Object__StrictEquals,
+    unique_id = hermes__Object__GetUniqueID,
+    debug = pointer
 );
-
-impl std::fmt::Debug for Function<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Function({:?})", self.pv)
-    }
-}
 
 // =============================================================================
 // Trampoline support (used by #[hermes_op] generated code)
 // =============================================================================
 
-/// Extract a Rust value from a raw `HermesValue` arg during a host call.
+/// The `this` value of a `#[hermes_op]` call, converted to `T`.
 ///
-/// Implemented for every type that implements [`FromJs`] for all runtimes,
-/// which includes primitives, `String`, `Option<T>`, `Vec<T>`, maps, sets and
-/// `#[derive(FromJs)]` types.
-pub trait FromJsArg: Sized {
-    /// # Safety
-    /// `rt` must be a valid, non-null pointer to an active Hermes runtime and
-    /// `raw` must belong to it.
-    unsafe fn from_arg(rt: *mut HermesRt, raw: &HermesValue) -> Result<Self>;
-}
+/// Declare a parameter of type `This<T>` (for example `This<Value<'rt>>` or
+/// `This<Object<'rt>>`) to receive the receiver of the call. It does not take
+/// up a JavaScript argument position, may appear anywhere in the parameter
+/// list, and converts with [`FromJs`] like any other argument: an op with a
+/// `This<Object<'rt>>` parameter throws a `TypeError` when called without an
+/// object receiver.
+///
+/// ```rust,no_run
+/// use rusty_hermes::{Object, Result, Runtime, This, hermes_op};
+///
+/// #[hermes_op]
+/// fn get_x<'rt>(this: This<Object<'rt>>) -> Result<f64> {
+///     this.get("x")?.as_number().ok_or_else(|| rusty_hermes::Error::js_named("TypeError", "no x"))
+/// }
+///
+/// let rt = Runtime::new().unwrap();
+/// get_x::register(&rt).unwrap();
+/// assert_eq!(rt.eval("({ x: 4, get_x }).get_x()").unwrap().as_number(), Some(4.0));
+/// ```
+#[derive(Debug)]
+pub struct This<T>(pub T);
 
-impl<T: for<'rt> FromJs<'rt>> FromJsArg for T {
-    unsafe fn from_arg(rt: *mut HermesRt, raw: &HermesValue) -> Result<Self> {
-        let rt_ref = unsafe { Runtime::borrow_raw(rt) };
-        let value = ManuallyDrop::new(Value {
-            raw: *raw,
-            rt: &rt_ref,
-        });
-        T::from_js(&rt_ref, &value)
+impl<T> This<T> {
+    /// Unwrap the converted `this` value.
+    pub fn into_inner(self) -> T {
+        self.0
     }
 }
 
-/// Convert a Rust return value into a raw `HermesValue`.
-///
-/// Implemented for every type that implements [`IntoJs`] for all runtimes,
-/// and for `Result<T, E>` where `E: Into<Error>`.
-pub trait IntoJsRet {
-    /// # Safety
-    /// `rt` must be a valid, non-null pointer to an active Hermes runtime.
-    unsafe fn into_ret(self, rt: *mut HermesRt) -> Result<HermesValue>;
-}
+impl<T> std::ops::Deref for This<T> {
+    type Target = T;
 
-impl<T: for<'rt> IntoJs<'rt>> IntoJsRet for T {
-    unsafe fn into_ret(self, rt: *mut HermesRt) -> Result<HermesValue> {
-        let rt_ref = unsafe { Runtime::borrow_raw(rt) };
-        let value = self.into_js(&rt_ref)?;
-        Ok(value.into_raw())
+    fn deref(&self) -> &T {
+        &self.0
     }
 }
 
-impl<T: IntoJsRet, E: Into<Error>> IntoJsRet for std::result::Result<T, E> {
-    unsafe fn into_ret(self, rt: *mut HermesRt) -> Result<HermesValue> {
+impl<T> std::ops::DerefMut for This<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.0
+    }
+}
+
+/// The receiver and arguments of a `#[hermes_op]` call, read in parameter
+/// order by [`FromJsArg`].
+#[doc(hidden)]
+pub struct OpArgs<'a, 'rt> {
+    rt: &'rt Runtime,
+    this: &'a Value<'rt>,
+    args: &'a [Value<'rt>],
+    next: usize,
+}
+
+impl<'a, 'rt> OpArgs<'a, 'rt> {
+    pub fn new(rt: &'rt Runtime, this: &'a Value<'rt>, args: &'a [Value<'rt>]) -> Self {
+        OpArgs {
+            rt,
+            this,
+            args,
+            next: 0,
+        }
+    }
+
+    /// Convert the next JavaScript argument, `undefined` if it is missing.
+    fn next_arg<T: FromJs<'rt>>(&mut self) -> Result<T> {
+        let i = self.next;
+        self.next += 1;
+        match self.args.get(i) {
+            Some(v) => T::from_js(self.rt, v),
+            None => T::from_js(self.rt, &Value::undefined(self.rt)),
+        }
+    }
+}
+
+/// A type a `#[hermes_op]` parameter can have.
+///
+/// Implemented for every [`FromJs`] type (one JavaScript argument each, in
+/// order), for `&Runtime` (the runtime the op is called on) and for
+/// [`This<T>`] (the receiver). The latter two take no argument position.
+///
+/// Misuse is a compile error:
+///
+/// ```compile_fail
+/// #[rusty_hermes::hermes_op]
+/// fn borrowed(s: &str) -> usize { s.len() } // not `FromJs`: use `String`
+/// ```
+///
+/// ```compile_fail
+/// #[rusty_hermes::hermes_op]
+/// fn exclusive(rt: &mut rusty_hermes::Runtime) {} // only `&Runtime`
+/// ```
+///
+/// ```compile_fail
+/// // Handles must use the runtime's lifetime, not `'static`.
+/// #[rusty_hermes::hermes_op]
+/// fn keep(o: rusty_hermes::Object<'static>) {}
+/// ```
+///
+/// ```compile_fail
+/// #[rusty_hermes::hermes_op]
+/// fn file() -> std::fs::File { unimplemented!() } // not `IntoJs`
+/// ```
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be a `#[hermes_op]` parameter",
+    label = "not a `FromJs` type, `&Runtime` or `This<T>`",
+    note = "op parameters must implement `FromJs`, or be `&Runtime` or `This<T>` with `T: FromJs`"
+)]
+pub trait FromJsArg<'rt>: Sized {
+    /// How many JavaScript arguments the parameter consumes (0 or 1).
+    const ARGS: u32;
+
+    fn from_arg(args: &mut OpArgs<'_, 'rt>) -> Result<Self>;
+}
+
+impl<'rt, T: FromJs<'rt>> FromJsArg<'rt> for T {
+    const ARGS: u32 = 1;
+
+    fn from_arg(args: &mut OpArgs<'_, 'rt>) -> Result<Self> {
+        args.next_arg()
+    }
+}
+
+impl<'rt> FromJsArg<'rt> for &'rt Runtime {
+    const ARGS: u32 = 0;
+
+    fn from_arg(args: &mut OpArgs<'_, 'rt>) -> Result<Self> {
+        Ok(args.rt)
+    }
+}
+
+impl<'rt, T: FromJs<'rt>> FromJsArg<'rt> for This<T> {
+    const ARGS: u32 = 0;
+
+    fn from_arg(args: &mut OpArgs<'_, 'rt>) -> Result<Self> {
+        T::from_js(args.rt, args.this).map(This)
+    }
+}
+
+/// A type a `#[hermes_op]` function can return.
+///
+/// Implemented for every [`IntoJs`] type and for `Result<T, E>` where
+/// `E: Into<Error>`.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be returned from a `#[hermes_op]`",
+    note = "ops must return an `IntoJs` type, or a `Result<T, E>` with such a `T` and `E: Into<rusty_hermes::Error>`"
+)]
+pub trait IntoJsRet<'rt> {
+    fn into_ret(self, rt: &'rt Runtime) -> Result<Value<'rt>>;
+}
+
+impl<'rt, T: IntoJs<'rt>> IntoJsRet<'rt> for T {
+    fn into_ret(self, rt: &'rt Runtime) -> Result<Value<'rt>> {
+        self.into_js(rt)
+    }
+}
+
+impl<'rt, T: IntoJsRet<'rt>, E: Into<Error>> IntoJsRet<'rt> for std::result::Result<T, E> {
+    fn into_ret(self, rt: &'rt Runtime) -> Result<Value<'rt>> {
         match self {
-            Ok(v) => unsafe { v.into_ret(rt) },
+            Ok(v) => v.into_ret(rt),
             Err(e) => Err(e.into()),
         }
     }

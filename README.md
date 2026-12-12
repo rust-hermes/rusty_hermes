@@ -66,7 +66,52 @@ space in the value namespace, so the op's name can still be used for local
 variables and parameters. Call the op from Rust with `divide::call(..)`;
 inside its own body, a recursive op can call itself by name. Raw identifiers
 lose their `r#` prefix in JS (`fn r#type` is registered as `type`).
-`unsafe`, `const`, `async`, `extern` and generic functions are rejected.
+`unsafe`, `const`, `async`, `extern` and type- or const-generic functions are
+rejected.
+
+Ops can also work with JavaScript handles. Declare one lifetime parameter for
+the runtime and use it in handle arguments (`Value`, `Object`, `Function`,
+`Array`, `JsString`, ...) and return values. Two kinds of parameters take no
+JavaScript argument and may appear anywhere in the list: `&Runtime` receives
+the runtime the op is called on, and `This<T>` the call's `this`, converted to
+`T` like any argument (`This<Value<'rt>>` accepts any receiver,
+`This<Object<'rt>>` throws a `TypeError` without an object receiver). The op's
+`length` counts only the JavaScript arguments.
+
+```rust
+use rusty_hermes::{Function, Object, Result, Runtime, This, Value, hermes_op};
+
+#[hermes_op]
+fn apply<'rt>(f: Function<'rt>, x: f64) -> Result<Value<'rt>> {
+    f.call(&[Value::from_number(f.runtime(), x)])
+}
+
+#[hermes_op]
+fn point<'rt>(rt: &'rt Runtime, x: f64, y: f64) -> Result<Object<'rt>> {
+    let p = Object::new(rt)?;
+    p.set("x", x)?;
+    p.set("y", y)?;
+    Ok(p)
+}
+
+#[hermes_op]
+fn norm<'rt>(this: This<Object<'rt>>) -> Result<f64> {
+    let x = this.get("x")?.as_number().unwrap_or(0.0);
+    let y = this.get("y")?.as_number().unwrap_or(0.0);
+    Ok(x.hypot(y))
+}
+
+let rt = Runtime::new().unwrap();
+apply::register(&rt).unwrap();
+point::register(&rt).unwrap();
+norm::register(&rt).unwrap();
+assert_eq!(rt.eval("apply(x => x + 1, 41)").unwrap().as_number(), Some(42.0));
+assert_eq!(rt.eval("norm.call(point(3, 4))").unwrap().as_number(), Some(5.0));
+assert_eq!(rt.eval("point.length").unwrap().as_number(), Some(2.0));
+```
+
+Like closures, an op that returns a handle of another runtime throws an error
+instead.
 
 ## Closures and host objects
 
@@ -86,6 +131,25 @@ assert_eq!(rt.eval("hit(); hit()").unwrap().as_number(), Some(2.0));
 
 Implement the `HostObject` trait and pass it to `Object::from_host_object` to
 back property reads, writes and enumeration with Rust code.
+
+## Property access
+
+`Object::get`, `set`, `has` and `delete` take any `PropertyKey`: a `&str` or
+`String`, a `PropNameId`, a `JsString`, a `Symbol`, a `Value` (computed
+access, `obj[key]`) or a `u32` index. On hot paths, create a `PropNameId` once
+and reuse it, so no JS string is made per access:
+
+```rust
+use rusty_hermes::{Object, PropNameId, Runtime};
+
+let rt = Runtime::new().unwrap();
+let obj = Object::new(&rt).unwrap();
+obj.set("answer", 42).unwrap();
+let key = PropNameId::from_utf8(&rt, "answer").unwrap();
+assert_eq!(obj.get(&key).unwrap().as_number(), Some(42.0));
+obj.set(0, "first").unwrap();
+assert!(obj.has("0").unwrap());
+```
 
 ## Persistent handles, constructors and rejections
 
@@ -163,6 +227,13 @@ than the engine's limit (about 2^28 code units) is reported as a `RangeError`
 by `JsString::new`, `IntoJs` and the setters that use them, not a panic. A
 `stack` carried by an `Error::JsException` (see `Error::with_stack`) becomes
 the `stack` property of the error object when it is thrown into JavaScript.
+Using a handle or key with a runtime it does not belong to fails with
+`Error::WrongRuntime`; rejected arguments (such as a range outside a buffer)
+with `Error::InvalidArgument`, failed file or stream writes with `Error::Io`,
+and a `#[derive(FromJs)]` enum given an unknown variant name with
+`Error::UnknownVariant`. `Error` is `#[non_exhaustive]`. Constructors and
+`duplicate()` return `Result` too; they fail only if the engine cannot
+allocate the handle.
 Errors returned from ops, closures and host objects are thrown into JavaScript
 as exceptions of the matching class, so `try`/`catch` and promise rejection
 behave as expected. Panics inside host code are caught and thrown as errors,
@@ -174,7 +245,8 @@ instance.
 - All JS handles carry a `'rt` lifetime tied to their `Runtime`, so they
   cannot outlive it.
 - Every handle, including primitives, records its runtime. Using a value with
-  a different runtime returns an error instead of corrupting the engine.
+  a different runtime returns `Error::WrongRuntime` instead of corrupting the
+  engine.
 - `ArrayBuffer` bytes are copied in and out with `read`, `write` and `to_vec`.
   In-place access is `[Cell<u8>]`, because JavaScript may write to the bytes
   while the runtime runs: safely through a `MutableBuffer`, which keeps the

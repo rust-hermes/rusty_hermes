@@ -1,0 +1,5 @@
+error: #[hermes_op] lifetime parameters cannot have bounds
+ --> tests/ui/op_lifetime_bound.rs:4:13
+  |
+4 | fn pick<'a: 'static>(a: f64) -> f64 {
+  |             ^^^^^^^
