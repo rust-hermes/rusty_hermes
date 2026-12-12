@@ -88,7 +88,7 @@ fn apply<'rt>(f: Function<'rt>, x: f64) -> Result<Value<'rt>> {
 
 #[hermes_op]
 fn point<'rt>(rt: &'rt Runtime, x: f64, y: f64) -> Result<Object<'rt>> {
-    let p = Object::new(rt);
+    let p = Object::new(rt)?;
     p.set("x", x)?;
     p.set("y", y)?;
     Ok(p)
