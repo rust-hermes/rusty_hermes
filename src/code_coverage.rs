@@ -2,6 +2,11 @@
 
 use std::collections::HashMap;
 
+use libhermes_sys::*;
+
+use crate::Runtime;
+use crate::error::{Error, Result};
+
 /// A function that ran while the code coverage profiler was enabled. See
 /// [`Runtime::executed_functions`](crate::Runtime::executed_functions).
 ///
@@ -99,6 +104,65 @@ impl Reader<'_> {
         let (s, rest) = self.0.split_at(len);
         self.0 = rest;
         Some(String::from_utf8_lossy(s).into_owned())
+    }
+}
+
+impl Runtime {
+    /// Check if the code coverage profiler is enabled.
+    pub fn is_code_coverage_profiler_enabled() -> bool {
+        unsafe { hermes__IsCodeCoverageProfilerEnabled() }
+    }
+
+    /// Enable the code coverage profiler.
+    pub fn enable_code_coverage_profiler() {
+        unsafe { hermes__EnableCodeCoverageProfiler() }
+    }
+
+    /// Disable the code coverage profiler.
+    pub fn disable_code_coverage_profiler() {
+        unsafe { hermes__DisableCodeCoverageProfiler() }
+    }
+
+    /// The functions each live runtime has run while the code coverage
+    /// profiler was enabled, keyed by the runtime's GC name
+    /// ([`RuntimeConfigBuilder::gc_name`](crate::RuntimeConfigBuilder::gc_name)).
+    ///
+    /// Each runtime lists every function it has run since it was created,
+    /// in no particular order. Hermes's internal JavaScript (such as
+    /// `Extensions.js`) is included, while this crate's own helper script
+    /// is left out. Disabling the profiler stops the recording but keeps
+    /// what was recorded; a runtime's record ends with the runtime.
+    ///
+    /// Runtimes that share a GC name share a key, and the engine then
+    /// reports only one of them. Every runtime without a `gc_name` is named
+    /// `""`. Give each runtime a distinct `gc_name` to tell them apart.
+    ///
+    /// ```
+    /// use rusty_hermes::{Runtime, RuntimeConfig};
+    ///
+    /// Runtime::enable_code_coverage_profiler();
+    /// let rt = Runtime::with_config(RuntimeConfig::builder().gc_name("docs").build())?;
+    /// rt.eval_with_url("function f() {} f();", "main.js")?;
+    /// Runtime::disable_code_coverage_profiler();
+    ///
+    /// let executed = Runtime::executed_functions()?;
+    /// assert!(executed["docs"].iter().any(|f| f.source == "main.js"));
+    /// # Ok::<(), rusty_hermes::Error>(())
+    /// ```
+    pub fn executed_functions() -> Result<HashMap<String, Vec<ExecutedFunction>>> {
+        let mut len = 0usize;
+        let ptr = unsafe { hermes__GetExecutedFunctionsAlloc(&mut len) };
+        if ptr.is_null() {
+            return Err(Error::RuntimeError(
+                "failed to read the code coverage results".into(),
+            ));
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) };
+        let executed = decode(bytes);
+        unsafe { hermes__Free(ptr.cast()) };
+        executed.ok_or_else(|| {
+            Error::RuntimeError("malformed code coverage results from the engine".into())
+        })
     }
 }
 
