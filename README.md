@@ -219,6 +219,13 @@ and is always built optimized, even in `cargo build` debug profiles. Set
 assertions. The `intl` feature enables ECMA-402 `Intl` on Apple platforms,
 which are the only ones Hermes ships a native Intl backend for.
 
+For a self-contained Linux binary, enable the `static-libstdcxx` feature to
+link libstdc++ statically; the binary then depends only on libc, libm and
+libgcc_s. This needs the static libstdc++ archive (shipped in
+`libstdc++-<version>-dev` on Debian/Ubuntu, `libstdc++-static` on Fedora).
+Avoid it if the same process also loads other C++ libraries that share
+standard library types with Hermes across their APIs.
+
 ## WebAssembly
 
 The crate builds for `wasm32-wasip3` and runs under [wasmtime](https://wasmtime.dev)

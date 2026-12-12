@@ -70,6 +70,7 @@ throws it into JavaScript as a real exception.
 - `hermes-debug` — build the engine as a Debug build with assertions (also `HERMES_DEBUG=1`).
 - `intl` — enable ECMA-402 Intl (Apple platforms only).
 - `memory-instrumentation` — enable heap snapshots.
+- `static-libstdcxx` — link libstdc++ statically (Linux and other non-Apple Unix targets).
 
 ## Installation
 
