@@ -65,6 +65,18 @@ throws it into JavaScript as a real exception.
 - **Hermes-specific** — bytecode check/version/sanity/prefetch/epilogue, sampling profiler, code coverage profiler, fatal handler
 - **Event loop control** — install/clear a control, run or free scheduled tasks
 
+## Layout
+
+The C API is declared in `src/binding.hpp` and implemented by the C++ files
+in `src/`, one per area (`runtime.cc`, `values.cc`, `object.cc`, `array.cc`,
+`function.cc`, `hermes_api.cc`, `instrumentation.cc`, `event_loop.cc`), on
+top of shared internals in `src/binding_internal.hpp` and `src/common.cc`.
+`src/lib.rs` mirrors the header by hand; `tests/ffi_mirror.rs` checks that
+the two agree (every declaration's name, parameter and return types, the
+constants, and the size and field offsets of each struct as the target's C++
+compiler sees them), so a change to one without the other fails
+`cargo test`.
+
 ## Features
 
 - `hermes-debug` — build the engine as a Debug build with assertions (also `HERMES_DEBUG=1`).
