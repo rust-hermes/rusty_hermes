@@ -9,24 +9,6 @@ use crate::error::{Error, Result, check_error};
 use crate::value::{UNDEFINED, Value, impl_handle, raw_args};
 use crate::{JsString, Runtime, handle_result, same_runtime};
 
-/// Turns a host function into a constructor: an ordinary JavaScript
-/// function, so `new`, `instanceof`, `.prototype` and `class ... extends`
-/// all work, whose body runs the host function with the new object as
-/// `this`. Named through a computed key so `.name` is right.
-const CONSTRUCTOR_FACTORY: &str = r#"(function (name, length, init) {
-  const C = { [name]: function () {
-    if (new.target === undefined) {
-      throw new TypeError("Constructor " + name + " requires 'new'");
-    }
-    const result = init.apply(this, arguments);
-    return (typeof result === "object" && result !== null) || typeof result === "function"
-      ? result
-      : this;
-  } }[name];
-  Object.defineProperty(C, "length", { value: length, configurable: true });
-  return C;
-})"#;
-
 /// A JavaScript function handle.
 pub struct Function<'rt> {
     pub(crate) pv: *mut c_void,
@@ -68,7 +50,15 @@ unsafe extern "C" fn closure_trampoline(
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         f(&rt_ref, &this_v, args_slice)
     })) {
-        Ok(Ok(v)) => v.into_raw(),
+        Ok(Ok(v)) => match same_runtime(&rt_ref, v.rt) {
+            Ok(()) => v.into_raw(),
+            // A closure that captures a `&'static Runtime` can return one of
+            // its values. Release it on its own runtime and report the error.
+            Err(e) => {
+                drop(v);
+                unsafe { crate::__private::throw_error(rt, &e) }
+            }
+        },
         Ok(Err(e)) => unsafe { crate::__private::throw_error(rt, &e) },
         Err(p) => unsafe { crate::__private::throw_panic(rt, p) },
     }
@@ -150,9 +140,9 @@ impl<'rt> Function<'rt> {
         F: for<'a> Fn(&'a Runtime, &Value<'a>, &[Value<'a>]) -> Result<Value<'a>> + 'static,
     {
         let init = Function::from_closure(rt, name, param_count, f)?;
-        let factory = rt
-            .eval_with_url(CONSTRUCTOR_FACTORY, "<rusty_hermes constructor>")?
-            .into_function()?;
+        // Compiled once per runtime, with the intrinsics it uses captured
+        // before any user code ran.
+        let factory = crate::helpers::get(rt)?.constructor_factory(rt)?;
         factory
             .call(&[
                 JsString::new(rt, name)?.into(),
