@@ -1,0 +1,5 @@
+error: #[hermes_op] functions cannot be unsafe: JavaScript can call an op with any arguments, so nothing can uphold its safety contract
+ --> tests/ui/op_unsafe.rs:4:1
+  |
+4 | unsafe fn danger(p: f64) -> f64 {
+  | ^^^^^^

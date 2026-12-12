@@ -48,7 +48,7 @@ fn expand_struct(fields: &Fields) -> TokenStream {
                 .iter()
                 .map(|f| {
                     let ident = f.ident.as_ref().unwrap();
-                    let key = ident.to_string();
+                    let key = crate::js_name(ident);
                     quote! {
                         obj.set(#key, ::rusty_hermes::IntoJs::into_js(self.#ident, rt)?)?;
                     }
@@ -99,7 +99,7 @@ fn expand_enum(data: &syn::DataEnum) -> TokenStream {
         .iter()
         .map(|variant| {
             let vname = &variant.ident;
-            let vname_str = vname.to_string();
+            let vname_str = crate::js_name(vname);
             match &variant.fields {
                 Fields::Unit => {
                     quote! {
@@ -114,17 +114,23 @@ fn expand_enum(data: &syn::DataEnum) -> TokenStream {
                         .iter()
                         .map(|f| f.ident.as_ref().unwrap())
                         .collect();
+                    // Bind fields to generated names so a field called `rt`,
+                    // `inner` or `outer` cannot shadow the expansion's locals.
+                    let bindings: Vec<_> = (0..field_idents.len())
+                        .map(|i| quote::format_ident!("__field{}", i))
+                        .collect();
                     let field_sets: Vec<_> = field_idents
                         .iter()
-                        .map(|ident| {
-                            let key = ident.to_string();
+                        .zip(&bindings)
+                        .map(|(ident, binding)| {
+                            let key = crate::js_name(ident);
                             quote! {
-                                inner.set(#key, ::rusty_hermes::IntoJs::into_js(#ident, rt)?)?;
+                                inner.set(#key, ::rusty_hermes::IntoJs::into_js(#binding, rt)?)?;
                             }
                         })
                         .collect();
                     quote! {
-                        Self::#vname { #(#field_idents),* } => {
+                        Self::#vname { #(#field_idents: #bindings),* } => {
                             let inner = ::rusty_hermes::Object::new(rt);
                             #(#field_sets)*
                             let outer = ::rusty_hermes::Object::new(rt);

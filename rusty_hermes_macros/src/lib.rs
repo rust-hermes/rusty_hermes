@@ -3,9 +3,18 @@ mod into_js;
 mod op;
 
 use proc_macro::TokenStream;
-use syn::{DeriveInput, ItemFn, parse_macro_input};
+use syn::{DeriveInput, ItemFn, ext::IdentExt, parse_macro_input};
+
+/// The JavaScript name for a Rust identifier: raw identifiers lose their
+/// `r#` prefix, so `r#type` maps to the JS key `"type"`.
+pub(crate) fn js_name(ident: &syn::Ident) -> String {
+    ident.unraw().to_string()
+}
 
 /// Derive `IntoJs` for a struct or enum.
+///
+/// Raw identifiers lose their `r#` prefix: a field `r#type` is the JS key
+/// `"type"`.
 ///
 /// - Named structs become JS objects with field names as keys.
 /// - Newtype structs are transparent (inner value is used directly).
@@ -23,6 +32,9 @@ pub fn derive_into_js(input: TokenStream) -> TokenStream {
 }
 
 /// Derive `FromJs` for a struct or enum.
+///
+/// Raw identifiers lose their `r#` prefix: a field `r#type` is read from the
+/// JS key `"type"`.
 ///
 /// - Named structs are read from JS objects by field name.
 /// - Newtype structs transparently convert the inner value.
@@ -53,12 +65,24 @@ pub fn derive_from_js(input: TokenStream) -> TokenStream {
 /// add::call(1.0, 2.0);          // the Rust implementation
 /// ```
 ///
-/// The attribute replaces the function with a struct of the same name that
-/// exposes `NAME`, `register`, `register_on`, `create` and `call`. Argument
-/// types must implement `FromJs` and the return type must implement `IntoJs`;
-/// a `Result<T, E>` return (with `E: Into<rusty_hermes::Error>`) is thrown
-/// into JavaScript as an exception. Use `#[hermes_op(name = "customName")]`
-/// to override the JS function name.
+/// The attribute replaces the function with an uninhabited type (an empty
+/// enum) of the same name that exposes `NAME`, `register`, `register_on`,
+/// `create` and `call`. The type does not occupy the value namespace, so the
+/// op's name stays usable for local variables and parameters; from Rust, call
+/// the op with `name::call(..)`. Inside its own body a recursive op can call
+/// itself by name.
+///
+/// Argument types must implement `FromJs` and the return type must implement
+/// `IntoJs`; a `Result<T, E>` return (with `E: Into<rusty_hermes::Error>`) is
+/// thrown into JavaScript as an exception. The JS name is the function name
+/// (without any `r#` prefix); use `#[hermes_op(name = "customName")]` to
+/// override it. `async`, `const`, `unsafe`, `extern` and generic functions
+/// (including `where` clauses) are rejected.
+///
+/// Doc comments and `#[cfg]` apply to the generated type, `#[deprecated]` to
+/// its associated items;
+/// lint attributes (`allow`, `deny`, ...) apply to the type and to the body,
+/// and `#[expect]` to the body only. Other attributes go on `call`.
 #[proc_macro_attribute]
 pub fn hermes_op(attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attr as op::OpArgs);
