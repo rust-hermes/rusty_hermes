@@ -1,0 +1,5 @@
+error: hermes field attributes are only supported on named fields
+ --> tests/ui/derive_tuple_field_attr.rs:4:10
+  |
+4 | struct S(#[hermes(default)] f64, f64);
+  |          ^^^^^^^^^^^^^^^^^^

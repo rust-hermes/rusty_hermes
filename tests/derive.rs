@@ -468,3 +468,347 @@ fn variant_fields_named_like_derive_locals() {
         }
     );
 }
+
+// -- #[hermes(...)] attributes (#46) -------------------------------------------
+
+fn json(rt: &Runtime, val: rusty_hermes::Value<'_>) -> String {
+    rt.global().set("__json_of", val).unwrap();
+    rt.eval("JSON.stringify(__json_of)")
+        .unwrap()
+        .to_rust_string()
+        .unwrap()
+}
+
+fn default_port() -> u16 {
+    8080
+}
+
+#[derive(IntoJs, FromJs, Debug, PartialEq)]
+#[hermes(rename_all = "camelCase")]
+struct Settings {
+    user_name: String,
+    #[hermes(rename = "max-retries")]
+    max_retries: u32,
+    #[hermes(default)]
+    verbose: bool,
+    #[hermes(default = "default_port")]
+    port: u16,
+    #[hermes(skip)]
+    cache: Vec<u8>,
+}
+
+#[test]
+fn field_attributes_into_js() {
+    let rt = Runtime::new().unwrap();
+    let val = Settings {
+        user_name: "ann".into(),
+        max_retries: 3,
+        verbose: true,
+        port: 1,
+        cache: vec![1, 2],
+    }
+    .into_js(&rt)
+    .unwrap();
+    assert_eq!(
+        json(&rt, val),
+        r#"{"userName":"ann","max-retries":3,"verbose":true,"port":1}"#
+    );
+}
+
+#[test]
+fn field_attributes_from_js() {
+    let rt = Runtime::new().unwrap();
+    let full = rt
+        .eval("({userName: 'bo', 'max-retries': 2, verbose: true, port: 9, cache: [7]})")
+        .unwrap();
+    assert_eq!(
+        Settings::from_js(&rt, &full).unwrap(),
+        Settings {
+            user_name: "bo".into(),
+            max_retries: 2,
+            verbose: true,
+            port: 9,
+            // Skipped fields ignore the JS value.
+            cache: vec![],
+        }
+    );
+
+    // Missing (or undefined) properties take their defaults.
+    let sparse = rt
+        .eval("({userName: 'cy', 'max-retries': 0, port: undefined})")
+        .unwrap();
+    assert_eq!(
+        Settings::from_js(&rt, &sparse).unwrap(),
+        Settings {
+            user_name: "cy".into(),
+            max_retries: 0,
+            verbose: false,
+            port: 8080,
+            cache: vec![],
+        }
+    );
+
+    // Fields without a default are still required, under their JS name.
+    let old_names = rt.eval("({user_name: 'x', max_retries: 1})").unwrap();
+    assert!(Settings::from_js(&rt, &old_names).is_err());
+
+    // A present value of the wrong type is an error, not the default.
+    let wrong = rt
+        .eval("({userName: 'x', 'max-retries': 1, verbose: 'yes'})")
+        .unwrap();
+    assert!(matches!(
+        Settings::from_js(&rt, &wrong),
+        Err(rusty_hermes::Error::TypeError {
+            expected: "boolean",
+            ..
+        })
+    ));
+}
+
+fn seven() -> u8 {
+    7
+}
+
+#[derive(IntoJs, FromJs, Debug, PartialEq)]
+struct SkipWithDefaultPath {
+    kept: u8,
+    #[hermes(skip, default = "seven")]
+    derived: u8,
+}
+
+#[test]
+fn skip_with_default_path() {
+    let rt = Runtime::new().unwrap();
+    let val = SkipWithDefaultPath {
+        kept: 1,
+        derived: 2,
+    }
+    .into_js(&rt)
+    .unwrap();
+    assert_eq!(json(&rt, val.duplicate()), r#"{"kept":1}"#);
+    assert_eq!(
+        SkipWithDefaultPath::from_js(&rt, &val).unwrap(),
+        SkipWithDefaultPath {
+            kept: 1,
+            derived: 7
+        }
+    );
+}
+
+#[derive(IntoJs, FromJs, Debug, PartialEq)]
+#[hermes(rename_all = "snake_case")]
+enum Event {
+    KeyDown,
+    #[hermes(rename = "click")]
+    MouseClick {
+        x: f64,
+    },
+    #[hermes(rename_all = "camelCase")]
+    Scroll {
+        delta_x: f64,
+        #[hermes(rename = "dy")]
+        delta_y: f64,
+        #[hermes(default)]
+        is_inertial: bool,
+    },
+    TextInput(String),
+}
+
+#[test]
+fn enum_rename_attributes() {
+    let rt = Runtime::new().unwrap();
+    let cases = [
+        (Event::KeyDown, r#""key_down""#),
+        (Event::MouseClick { x: 1.0 }, r#"{"click":{"x":1}}"#),
+        (
+            Event::Scroll {
+                delta_x: 1.0,
+                delta_y: 2.0,
+                is_inertial: true,
+            },
+            r#"{"scroll":{"deltaX":1,"dy":2,"isInertial":true}}"#,
+        ),
+        (Event::TextInput("hi".into()), r#"{"text_input":"hi"}"#),
+    ];
+    for (event, expected) in cases {
+        let val = event.into_js(&rt).unwrap();
+        assert_eq!(json(&rt, val), expected);
+    }
+
+    let from = [
+        ("'key_down'", Event::KeyDown),
+        ("({click: {x: 3}})", Event::MouseClick { x: 3.0 }),
+        (
+            "({scroll: {deltaX: 1, dy: 2}})",
+            Event::Scroll {
+                delta_x: 1.0,
+                delta_y: 2.0,
+                is_inertial: false,
+            },
+        ),
+        ("({text_input: 'yo'})", Event::TextInput("yo".into())),
+    ];
+    for (src, expected) in from {
+        let v = rt.eval(src).unwrap();
+        assert_eq!(Event::from_js(&rt, &v).unwrap(), expected, "{src}");
+    }
+
+    // The Rust names are no longer accepted.
+    for src in ["'KeyDown'", "({MouseClick: {x: 3}})"] {
+        let v = rt.eval(src).unwrap();
+        match Event::from_js(&rt, &v) {
+            Err(rusty_hermes::Error::RuntimeError(msg)) => {
+                assert!(msg.contains("unknown variant"), "{msg}")
+            }
+            other => panic!("{src}: unexpected {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn rename_all_rules() {
+    #[derive(IntoJs)]
+    #[hermes(rename_all = "PascalCase")]
+    struct Pascal {
+        some_field: u8,
+    }
+    #[derive(IntoJs)]
+    #[hermes(rename_all = "SCREAMING_SNAKE_CASE")]
+    struct Screaming {
+        some_field: u8,
+    }
+    #[derive(IntoJs)]
+    #[hermes(rename_all = "kebab-case")]
+    struct Kebab {
+        some_field: u8,
+    }
+    #[derive(IntoJs)]
+    #[hermes(rename_all = "SCREAMING-KEBAB-CASE")]
+    struct ScreamingKebab {
+        some_field: u8,
+    }
+    #[derive(IntoJs)]
+    #[hermes(rename_all = "UPPERCASE")]
+    struct Upper {
+        some_field: u8,
+        r#type: u8,
+    }
+    #[derive(IntoJs)]
+    #[hermes(rename_all = "lowercase")]
+    enum Lower {
+        SomeVariant,
+    }
+    #[derive(IntoJs)]
+    #[hermes(rename_all = "kebab-case")]
+    enum KebabEnum {
+        SomeVariant,
+    }
+    #[derive(IntoJs)]
+    #[hermes(rename_all = "camelCase")]
+    enum CamelEnum {
+        SomeVariant,
+    }
+    #[derive(IntoJs)]
+    #[hermes(rename_all = "SCREAMING_SNAKE_CASE")]
+    enum ScreamingEnum {
+        SomeVariant,
+    }
+
+    let rt = Runtime::new().unwrap();
+    let check = |val: rusty_hermes::Value<'_>, expected: &str| {
+        assert_eq!(json(&rt, val), expected);
+    };
+    check(
+        Pascal { some_field: 1 }.into_js(&rt).unwrap(),
+        r#"{"SomeField":1}"#,
+    );
+    check(
+        Screaming { some_field: 1 }.into_js(&rt).unwrap(),
+        r#"{"SOME_FIELD":1}"#,
+    );
+    check(
+        Kebab { some_field: 1 }.into_js(&rt).unwrap(),
+        r#"{"some-field":1}"#,
+    );
+    check(
+        ScreamingKebab { some_field: 1 }.into_js(&rt).unwrap(),
+        r#"{"SOME-FIELD":1}"#,
+    );
+    check(
+        Upper {
+            some_field: 1,
+            r#type: 2,
+        }
+        .into_js(&rt)
+        .unwrap(),
+        r#"{"SOME_FIELD":1,"TYPE":2}"#,
+    );
+    check(Lower::SomeVariant.into_js(&rt).unwrap(), r#""somevariant""#);
+    check(
+        KebabEnum::SomeVariant.into_js(&rt).unwrap(),
+        r#""some-variant""#,
+    );
+    check(
+        CamelEnum::SomeVariant.into_js(&rt).unwrap(),
+        r#""someVariant""#,
+    );
+    check(
+        ScreamingEnum::SomeVariant.into_js(&rt).unwrap(),
+        r#""SOME_VARIANT""#,
+    );
+}
+
+// -- Enum type errors name only the accepted kinds -----------------------------
+
+#[derive(FromJs, Debug, PartialEq)]
+enum OnlyPayloads {
+    A(f64),
+    B { x: f64 },
+}
+
+#[derive(FromJs, Debug, PartialEq)]
+enum OnlyUnits {
+    A,
+}
+
+#[derive(FromJs, Debug)]
+enum NoVariants {}
+
+fn type_error<T: std::fmt::Debug>(r: rusty_hermes::Result<T>) -> (&'static str, &'static str) {
+    match r {
+        Err(rusty_hermes::Error::TypeError { expected, got }) => (expected, got),
+        other => panic!("expected a type error, got {other:?}"),
+    }
+}
+
+#[test]
+fn enum_type_errors_name_accepted_kinds() {
+    let rt = Runtime::new().unwrap();
+    let s = rt.eval("'A'").unwrap();
+    let o = rt.eval("({A: 1})").unwrap();
+    let n = rt.eval("1").unwrap();
+
+    assert_eq!(
+        type_error(OnlyPayloads::from_js(&rt, &s)),
+        ("object (enum)", "string")
+    );
+    assert_eq!(
+        OnlyPayloads::from_js(&rt, &o).unwrap(),
+        OnlyPayloads::A(1.0)
+    );
+
+    assert_eq!(
+        type_error(OnlyUnits::from_js(&rt, &o)),
+        ("string (enum)", "object")
+    );
+    assert_eq!(OnlyUnits::from_js(&rt, &s).unwrap(), OnlyUnits::A);
+
+    assert_eq!(
+        type_error(Shape::from_js(&rt, &n)),
+        ("string or object (enum)", "number")
+    );
+    assert_eq!(
+        type_error(NoVariants::from_js(&rt, &s)),
+        ("nothing (enum has no variants)", "string")
+    );
+}
