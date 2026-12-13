@@ -114,12 +114,14 @@ jobs:
       - if: needs.engines.result == 'success'
         uses: actions/download-artifact@v5
         with:
-          path: dist
+          # Outside the checkout: `cargo publish --allow-dirty` would pack
+          # the engines into the root crate, over crates.io's 10 MB limit.
+          path: ${{ runner.temp }}/dist
           merge-multiple: true
       # The published libhermes-sys checks downloaded engines against these.
       - name: Add the engine checksums
         if: needs.engines.result == 'success'
-        run: cat dist/SHA256SUMS >> libhermes-sys/prebuilt.sha256
+        run: cat "$RUNNER_TEMP/dist/SHA256SUMS" >> libhermes-sys/prebuilt.sha256
       - uses: rust-lang/crates-io-auth-action@v1
         id: auth
       - name: Release and publish
@@ -141,7 +143,7 @@ jobs:
             notes=$(awk -v v="## $version" '$0 == v {on = 1; next} /^## / {on = 0} on' "$dir/CHANGELOG.md" 2> /dev/null || true)
             assets=()
             latest=false
-            if [[ $crate == libhermes-sys ]]; then assets=(dist/*); fi
+            if [[ $crate == libhermes-sys ]]; then assets=("$RUNNER_TEMP"/dist/*); fi
             if [[ $crate == rusty_hermes ]]; then latest=true; fi
             # The GitHub release comes first: libhermes-sys's carries the
             # engines, which `cargo publish` downloads to verify the crate.
