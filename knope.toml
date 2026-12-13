@@ -1,0 +1,48 @@
+# Release configuration for knope (https://knope.tech). Pull requests add
+# change files in .changeset/ (`knope document-change`); the Release workflow
+# runs `knope release` on main to turn them into versions and changelogs.
+# See RELEASING.md.
+
+[packages.libhermes-sys]
+versioned_files = [
+  "libhermes-sys/Cargo.toml",
+  { path = "Cargo.toml", dependency = "libhermes-sys" },
+  { path = "Cargo.lock", dependency = "libhermes-sys" },
+]
+changelog = "libhermes-sys/CHANGELOG.md"
+
+[packages.rusty_hermes_macros]
+versioned_files = [
+  "rusty_hermes_macros/Cargo.toml",
+  { path = "Cargo.toml", dependency = "rusty_hermes_macros" },
+  { path = "Cargo.lock", dependency = "rusty_hermes_macros" },
+]
+changelog = "rusty_hermes_macros/CHANGELOG.md"
+
+[packages.rusty_hermes]
+versioned_files = [
+  "Cargo.toml",
+  { path = "Cargo.lock", dependency = "rusty_hermes" },
+]
+changelog = "CHANGELOG.md"
+
+# Versions come only from change files, not from commit messages.
+[changes]
+ignore_conventional_commits = true
+
+# Run by the Release workflow. It bumps versions and writes changelogs; the
+# workflow commits the result, builds the engines and publishes.
+[[workflows]]
+name = "release"
+help_text = "Apply the pending change files: bump versions and write changelogs"
+
+[[workflows.steps]]
+type = "PrepareRelease"
+allow_empty = true
+
+[[workflows]]
+name = "document-change"
+help_text = "Create a change file for the next release"
+
+[[workflows.steps]]
+type = "CreateChangeFile"

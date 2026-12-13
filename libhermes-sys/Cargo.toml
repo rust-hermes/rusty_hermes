@@ -12,9 +12,7 @@ license = "MIT"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 exclude = [
-  "hermes",
-  # Mirrors the version for changesets (see RELEASING.md).
-  "package.json",
+  "hermes"
 ]
 
 [features]

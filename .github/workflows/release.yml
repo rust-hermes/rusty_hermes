@@ -2,9 +2,8 @@ name: Release
 # Runs on every push to main and releases the pending changesets
 # (.changeset/*.md). A push with no changesets and nothing unpublished stops
 # after the version job and releases nothing.
-#   1. version: `changeset version` bumps the crates and writes their
-#      changelogs, ci/sync-versions.mjs copies the versions into Cargo, and the
-#      result is committed and pushed to main.
+#   1. version: `knope release` (knope.toml) bumps the crates and writes their
+#      changelogs, and the result is committed and pushed to main.
 #   2. engines: when libhermes-sys has an unpublished version, the prebuilt
 #      engines are built and tested from that commit.
 #   3. publish: each crate whose version is not on crates.io yet gets its
@@ -45,15 +44,12 @@ jobs:
       - uses: actions/checkout@v5
         with:
           ref: main
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-      - run: corepack enable && pnpm install --frozen-lockfile
       - run: rustup update stable
       - name: Apply the changesets
         run: |
-          if ls .changeset/*.md 2> /dev/null | grep -qv README.md; then
-            pnpm run version-packages
+          if compgen -G ".changeset/*.md" > /dev/null; then
+            cargo install knope --version 0.24.0 --locked
+            knope release
           else
             echo "No pending changesets."
           fi

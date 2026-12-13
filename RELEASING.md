@@ -1,15 +1,14 @@
 # Releasing
 
-Releases are driven by [changesets](https://github.com/changesets/changesets).
+Releases are driven by change files, read by [knope](https://knope.tech).
 Each pull request adds a changeset, a file in `.changeset/` naming the crates
 it changes, how (`patch`, `minor` or `major`) and a line for the changelog
 (see [CONTRIBUTING.md](CONTRIBUTING.md#changesets)). **Merging a pull request
 with a changeset releases it**: nothing else needs doing.
 
-The crates are Cargo packages, so each has a private `package.json` that only
-mirrors its version for changesets (the root one is `rusty_hermes`'s);
-`ci/sync-versions.mjs` copies versions back into Cargo, and CI fails if the
-two disagree.
+`knope.toml` lists the crates, the files holding their versions (their own
+`Cargo.toml`, the requirements on them in other manifests, and `Cargo.lock`)
+and their changelogs.
 
 ## How a release happens
 
@@ -17,10 +16,9 @@ The [Release](.github/workflows/release.yml) workflow runs on every push to
 `main`. When the push brings no changesets and every crate's version is
 already on crates.io, it stops there. Otherwise it:
 
-1. **Versions.** `pnpm run version-packages` applies the pending changesets:
-   bumps the crates' versions (a crate whose dependency is bumped gets a patch
-   bump too), writes their `CHANGELOG.md`, copies the versions into the
-   `Cargo.toml` files and the requirements on them, and updates `Cargo.lock`.
+1. **Versions.** `knope release` applies the pending change files: bumps the
+   versions of the crates they name, writes their `CHANGELOG.md`, and updates
+   the requirements on them and `Cargo.lock`.
    The result is committed as `chore: release` and **pushed to `main`**.
 2. **Builds the engines**, if `libhermes-sys` has a version that is not on
    crates.io: the [Prebuilt engines](.github/workflows/prebuilt.yml) workflow
@@ -41,8 +39,7 @@ If a step fails, re-run the failed jobs, or run the workflow by hand on `main`
 (`gh workflow run release.yml --ref main`): it skips the changesets already
 applied, the crates already published and the releases already made.
 
-To see what a release would do, run `pnpm run version-packages` locally on a
-throwaway branch and look at the diff.
+To see what a release would do, run `knope release --dry-run` locally.
 
 ## Setup
 
