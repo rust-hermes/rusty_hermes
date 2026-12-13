@@ -2,25 +2,30 @@
 //!
 //! [`Function::from_constructor`](crate::Function::from_constructor) and
 //! [`Runtime::set_promise_rejection_tracker`](crate::Runtime::set_promise_rejection_tracker)
-//! are partly written in JavaScript. The helper functions are compiled once,
-//! when the runtime is created and before any user code runs, and they keep
-//! the intrinsics they use (`Object.defineProperty`, `Reflect.apply`,
-//! `HermesInternal.enablePromiseRejectionTracker`) in their closure. Code
-//! that later replaces those globals does not affect them, and no new module
-//! is compiled per call.
+//! are partly written in JavaScript. The intrinsics those helpers use
+//! (`Object.defineProperty`, `Reflect.apply`, `TypeError`, `HermesInternal`
+//! and its `enablePromiseRejectionTracker`) are captured when the runtime is
+//! created, before any user code runs: a handful of property reads. The
+//! helper script itself is compiled on first use, once per runtime, and
+//! receives the captured intrinsics as arguments. Code that later replaces
+//! those globals does not affect the helpers, and runtimes that never use
+//! them never pay for compiling the script.
 
+use std::cell::OnceCell;
 use std::rc::Rc;
 
 use crate::error::{Error, Result};
 use crate::runtime_data::RuntimeDataKey;
-use crate::{Function, Persistent, Runtime};
+use crate::{Function, Persistent, Runtime, Value};
 
 /// Runtime data slot holding the [`Helpers`].
 // 5d1b8e4c-2f7a-4c39-9e06-b8a41c7d3f52
 const HELPERS: RuntimeDataKey = RuntimeDataKey::from_u128(0x5d1b8e4c_2f7a_4c39_9e06_b8a41c7d3f52);
 
-/// Evaluates to an object holding `constructorFactory` and
-/// `enableRejectionTracker`.
+/// Evaluates to a function that takes the captured intrinsics
+/// `(defineProperty, apply, TypeErrorCtor, internal, enableTracker)` and
+/// returns an object holding `constructorFactory` and
+/// `enableRejectionTracker`. The script reads no globals.
 ///
 /// `constructorFactory(name, length, init)` turns a host function into a
 /// constructor: an ordinary JavaScript function, so `new`, `instanceof`,
@@ -35,17 +40,8 @@ const HELPERS: RuntimeDataKey = RuntimeDataKey::from_u128(0x5d1b8e4c_2f7a_4c39_9
 ///
 /// Descriptor and option objects have a null prototype, so properties added
 /// to `Object.prototype` cannot leak into them.
-const SOURCE: &str = r#"(function () {
-  const defineProperty = Object.defineProperty;
-  const apply = Reflect.apply;
-  const TypeErrorCtor = TypeError;
-  const internal = typeof HermesInternal === "object" && HermesInternal !== null
-    ? HermesInternal
-    : undefined;
-  const enableTracker = internal === undefined
-    ? undefined
-    : internal.enablePromiseRejectionTracker;
-
+const SOURCE: &str = r#"(function (defineProperty, apply, TypeErrorCtor, internal, enableTracker) {
+  "use strict";
   const constructorFactory = function (name, length, init) {
     const C = { [name]: function () {
       if (new.target === undefined) {
@@ -76,21 +72,101 @@ const SOURCE: &str = r#"(function () {
     constructorFactory: constructorFactory,
     enableRejectionTracker: enableRejectionTracker,
   };
-})()"#;
+})"#;
 
-pub(crate) struct Helpers {
+/// The intrinsics the helper script uses, captured before user code runs.
+struct Intrinsics {
+    define_property: Persistent,
+    apply: Persistent,
+    type_error: Persistent,
+    /// `undefined` when the runtime has no `HermesInternal` object.
+    internal: Persistent,
+    /// `undefined` when `internal` is, or has no such property.
+    enable_tracker: Persistent,
+}
+
+impl Intrinsics {
+    /// Read the intrinsics from `rt`'s globals.
+    fn capture(rt: &Runtime) -> Result<Self> {
+        let global = rt.global();
+        let object = global.get("Object")?.into_object()?;
+        let reflect = global.get("Reflect")?.into_object()?;
+        let internal = global.get("HermesInternal")?;
+        let enable_tracker = if internal.is_object() {
+            internal
+                .duplicate()?
+                .into_object()?
+                .get("enablePromiseRejectionTracker")?
+        } else {
+            Value::undefined(rt)
+        };
+        let internal = if internal.is_object() {
+            internal
+        } else {
+            Value::undefined(rt)
+        };
+        Ok(Intrinsics {
+            define_property: Persistent::new(object.get("defineProperty")?),
+            apply: Persistent::new(reflect.get("apply")?),
+            type_error: Persistent::new(global.get("TypeError")?),
+            internal: Persistent::new(internal),
+            enable_tracker: Persistent::new(enable_tracker),
+        })
+    }
+}
+
+/// The compiled helper functions.
+struct Built {
     constructor_factory: Persistent,
     /// `None` when the runtime has no `HermesInternal`.
     enable_rejection_tracker: Option<Persistent>,
 }
 
+pub(crate) struct Helpers {
+    intrinsics: Intrinsics,
+    built: OnceCell<Built>,
+}
+
 impl Helpers {
+    /// Compile the helper script and run it with the captured intrinsics,
+    /// unless that was done already.
+    fn built(&self, rt: &Runtime) -> Result<&Built> {
+        if let Some(built) = self.built.get() {
+            return Ok(built);
+        }
+        let make = rt.eval_with_url(SOURCE, SOURCE_URL)?.into_function()?;
+        let i = &self.intrinsics;
+        let helpers = make
+            .call(&[
+                i.define_property.get(rt)?,
+                i.apply.get(rt)?,
+                i.type_error.get(rt)?,
+                i.internal.get(rt)?,
+                i.enable_tracker.get(rt)?,
+            ])?
+            .into_object()?;
+        let constructor_factory =
+            Persistent::new(helpers.get("constructorFactory")?.into_function()?);
+        let enable = helpers.get("enableRejectionTracker")?;
+        let enable_rejection_tracker = if enable.is_undefined() {
+            None
+        } else {
+            Some(Persistent::new(enable.into_function()?))
+        };
+        // Building runs no code that can reach the helpers again, so the
+        // cell is still empty here.
+        Ok(self.built.get_or_init(|| Built {
+            constructor_factory,
+            enable_rejection_tracker,
+        }))
+    }
+
     pub(crate) fn constructor_factory<'rt>(&self, rt: &'rt Runtime) -> Result<Function<'rt>> {
-        self.constructor_factory.get(rt)?.into_function()
+        self.built(rt)?.constructor_factory.get(rt)?.into_function()
     }
 
     pub(crate) fn enable_rejection_tracker<'rt>(&self, rt: &'rt Runtime) -> Result<Function<'rt>> {
-        match &self.enable_rejection_tracker {
+        match &self.built(rt)?.enable_rejection_tracker {
             Some(f) => f.get(rt)?.into_function(),
             None => Err(Error::RuntimeError(
                 "promise rejection tracking needs HermesInternal, which this runtime does not \
@@ -105,29 +181,21 @@ impl Helpers {
 /// it out.
 pub(crate) const SOURCE_URL: &str = "<rusty_hermes helpers>";
 
-/// Build the helpers for `rt` and keep them in its runtime data. Called when
-/// the runtime is created; [`get`] retries if this failed.
+/// Capture the intrinsics for `rt` and keep them in its runtime data. Called
+/// when the runtime is created; [`get`] retries if this failed.
 pub(crate) fn install(rt: &Runtime) -> Result<Rc<Helpers>> {
-    let helpers = rt.eval_with_url(SOURCE, SOURCE_URL)?.into_object()?;
-    let constructor_factory = Persistent::new(helpers.get("constructorFactory")?.into_function()?);
-    let enable = helpers.get("enableRejectionTracker")?;
-    let enable_rejection_tracker = if enable.is_undefined() {
-        None
-    } else {
-        Some(Persistent::new(enable.into_function()?))
-    };
     rt.set_data(
         HELPERS,
         Helpers {
-            constructor_factory,
-            enable_rejection_tracker,
+            intrinsics: Intrinsics::capture(rt)?,
+            built: OnceCell::new(),
         },
     );
     rt.data::<Helpers>(HELPERS)
         .ok_or_else(|| Error::RuntimeError("failed to store the runtime helpers".into()))
 }
 
-/// The helpers of `rt`, building them first if needed.
+/// The helpers of `rt`, capturing the intrinsics first if needed.
 pub(crate) fn get(rt: &Runtime) -> Result<Rc<Helpers>> {
     match rt.data::<Helpers>(HELPERS) {
         Some(h) => Ok(h),
