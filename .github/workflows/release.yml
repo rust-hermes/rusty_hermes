@@ -112,7 +112,7 @@ jobs:
           ref: ${{ needs.version.outputs.sha }}
       - run: rustup update stable
       - if: needs.engines.result == 'success'
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v8
         with:
           # Outside the checkout: `cargo publish --allow-dirty` would pack
           # the engines into the root crate, over crates.io's 10 MB limit.

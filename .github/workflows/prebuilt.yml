@@ -80,7 +80,7 @@ jobs:
           echo "STRIP=$sdk/bin/llvm-strip --strip-debug" >> "$GITHUB_ENV"
       - if: matrix.target == 'wasm32-wasip3'
         uses: bytecodealliance/actions/wasmtime/setup@v1
-      - uses: mozilla-actions/sccache-action@v0.0.9
+      - uses: mozilla-actions/sccache-action@v0.0.11
       - name: Build the engine
         env:
           RUSTY_HERMES_FROM_SOURCE: "1"
@@ -106,7 +106,7 @@ jobs:
           # Git Bash on Windows.
           RUSTY_HERMES_ARCHIVE: ${{ github.workspace }}/dist/${{ steps.package.outputs.name }}.tar.gz
         run: cargo test -p rusty_hermes --release --target ${{ matrix.target }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.package.outputs.name }}
           path: dist/${{ steps.package.outputs.name }}.tar.gz
@@ -123,12 +123,12 @@ jobs:
           ref: ${{ inputs.ref }}
       - run: rustup update stable
       # RUSTC_WRAPPER is set for every job, so cargo needs sccache here too.
-      - uses: mozilla-actions/sccache-action@v0.0.9
+      - uses: mozilla-actions/sccache-action@v0.0.11
       - id: version
         run: |
           version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "libhermes-sys") | .version')
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           path: mirror/libhermes-sys/v${{ steps.version.outputs.version }}
           merge-multiple: true
@@ -147,7 +147,7 @@ jobs:
           export RUSTY_HERMES_MIRROR="file://$PWD/mirror"
           cargo run -p rusty_hermes --example hello
           test -f "$RUSTY_HERMES_CACHE_DIR"/libhermes-*-x86_64-unknown-linux-gnu.tar.gz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: SHA256SUMS
           path: mirror/libhermes-sys/v${{ steps.version.outputs.version }}/SHA256SUMS
