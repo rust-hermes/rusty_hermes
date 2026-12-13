@@ -130,7 +130,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "libhermes-sys"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "cc",
  "cmake",
@@ -163,7 +163,7 @@ dependencies = [
 
 [[package]]
 name = "rusty_hermes"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "libhermes-sys",
  "rusty_hermes_macros",
