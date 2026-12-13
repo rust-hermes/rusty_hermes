@@ -7,8 +7,12 @@
 [package]
 name = "rusty_hermes_benches"
 version = "0.0.0"
-edition = "2024"
+edition.workspace = true
+rust-version.workspace = true
 publish = false
+
+[lints]
+workspace = true
 
 [dependencies]
 rusty_hermes = { path = ".." }
