@@ -11,7 +11,7 @@ categories = ["api-bindings"]
 keywords = ["javascript", "hermes", "v8", "jsc", "spidermonkey"]
 
 [workspace]
-members = ["libhermes-sys", "rusty_hermes_macros", "ci/downstream", "benches"]
+members = ["libhermes-sys", "rusty_hermes_macros", "ci/downstream", "benchmarks"]
 
 [features]
 default = []

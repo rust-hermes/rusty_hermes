@@ -37,8 +37,8 @@ results, e.g. `taskset -c 2` on Linux.
 ### Instruction counts
 
 ```bash
-benches/callgrind.sh            # every case but eval-small and runtime-new
-benches/callgrind.sh host-strlen call-js
+benchmarks/callgrind.sh            # every case but eval-small and runtime-new
+benchmarks/callgrind.sh host-strlen call-js
 ```
 
 Counts instructions per operation with valgrind's callgrind (Linux). These

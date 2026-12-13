@@ -3,7 +3,7 @@
 # counted with valgrind's callgrind. Unlike wall-clock times these do not
 # depend on the machine's load, so small changes show up reliably.
 #
-#   benches/callgrind.sh [CASE...]
+#   benchmarks/callgrind.sh [CASE...]
 #
 # With no cases, runs every case except `eval-small` and `runtime-new`
 # (slow under valgrind). Each case runs twice, with N and 3N operations, and
