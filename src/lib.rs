@@ -49,6 +49,7 @@ mod bigint;
 mod bytecode;
 mod callback;
 mod code_coverage;
+mod compiler;
 mod config;
 mod convert;
 mod deferred;
@@ -75,6 +76,7 @@ pub use array::Array;
 pub use array_buffer::{ArrayBuffer, MutableBuffer};
 pub use bigint::BigInt;
 pub use code_coverage::ExecutedFunction;
+pub use compiler::{CompileError, CompileOptions, Diagnostic, DiagnosticKind, compile};
 pub use config::{
     CompilationMode, ReleaseUnused, RuntimeConfig, RuntimeConfigBuilder, TripwireContext,
 };

@@ -5,72 +5,15 @@ use rusty_hermes::Runtime;
 
 // -- prepared JavaScript ------------------------------------------------------
 
-/// Compile `source` to Hermes bytecode with the `hermesc` that the engine
-/// build leaves next to the library, which therefore emits the bytecode
-/// version this engine runs.
-#[cfg(not(target_os = "wasi"))]
+/// Compile `source` to Hermes bytecode, unoptimized, as `hermesc
+/// -emit-binary` does.
 fn compile_to_bytecode(source: &str) -> Vec<u8> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-
-    // The test binary lives somewhere below `target/<profile>`, and build
-    // script output in `target/<profile>/build`: as `<package>-<hash>/out` or
-    // as `<package>/<hash>/out`, depending on the cargo version.
-    fn subdirs(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
-        std::fs::read_dir(dir)
-            .map(|entries| {
-                entries
-                    .filter_map(|entry| Some(entry.ok()?.path()))
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-    let exe = std::env::current_exe().unwrap();
-    let compilers = exe
-        .ancestors()
-        .find_map(|dir| {
-            let packages = subdirs(&dir.join("build"));
-            let nested = packages.iter().flat_map(|package| subdirs(package));
-            let compilers: Vec<_> = packages
-                .iter()
-                .cloned()
-                .chain(nested)
-                .map(|out| {
-                    out.join("out/build/bin")
-                        .join(format!("hermesc{}", std::env::consts::EXE_SUFFIX))
-                })
-                .filter(|hermesc| hermesc.is_file())
-                .collect();
-            (!compilers.is_empty()).then_some(compilers)
-        })
-        .unwrap_or_else(|| panic!("no hermesc in a build directory above {}", exe.display()));
-
-    let stem = format!(
-        "rusty_hermes_{}_{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    );
-    let input = std::env::temp_dir().join(format!("{stem}.js"));
-    let output = std::env::temp_dir().join(format!("{stem}.hbc"));
-    std::fs::write(&input, source).unwrap();
-    // An engine build left over from another Hermes revision may emit another
-    // bytecode version, so take the first compiler whose output this engine
-    // accepts.
-    let bytecode = compilers.iter().find_map(|hermesc| {
-        let status = std::process::Command::new(hermesc)
-            .arg("-emit-binary")
-            .arg("-out")
-            .arg(&output)
-            .arg(&input)
-            .status()
-            .unwrap();
-        assert!(status.success(), "{} failed", hermesc.display());
-        let bytecode = std::fs::read(&output).unwrap();
-        Runtime::bytecode_sanity_check(&bytecode).then_some(bytecode)
-    });
-    let _ = std::fs::remove_file(&input);
-    let _ = std::fs::remove_file(&output);
-    bytecode.expect("no hermesc emits the bytecode version of this engine")
+    rusty_hermes::compile(
+        source,
+        "test.js",
+        &rusty_hermes::CompileOptions::default().optimize(false),
+    )
+    .unwrap()
 }
 
 /// Counts its evaluations in a global, so a rerun is told from a cached result.
@@ -98,7 +41,6 @@ fn prepare_javascript_bytes_rejects_invalid_source() {
     assert_eq!(rt.eval("1 + 1").unwrap().as_number(), Some(2.0));
 }
 
-#[cfg(not(target_os = "wasi"))]
 #[test]
 fn prepare_javascript_bytes_accepts_bytecode() {
     let bytecode = compile_to_bytecode(COUNTER_SCRIPT);
@@ -125,7 +67,6 @@ fn prepare_javascript_bytes_accepts_bytecode() {
     assert_eq!(val.as_number(), Some(20.0));
 }
 
-#[cfg(not(target_os = "wasi"))]
 #[test]
 fn prepare_javascript_bytes_accepts_unaligned_bytecode() {
     let bytecode = compile_to_bytecode("6 * 7");
@@ -142,7 +83,6 @@ fn prepare_javascript_bytes_accepts_unaligned_bytecode() {
     }
 }
 
-#[cfg(not(target_os = "wasi"))]
 #[test]
 fn prepare_javascript_bytes_rejects_invalid_bytecode() {
     let bytecode = compile_to_bytecode("6 * 7");

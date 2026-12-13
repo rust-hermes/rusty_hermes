@@ -271,6 +271,37 @@ repeatedly, cap the heap with `RuntimeConfigBuilder::max_heap_size`, and use
 Exceeding the heap limit is reported as an `Error::Native` whose message
 starts with `Out of memory`, and the runtime remains usable afterwards.
 
+## Compiling to bytecode
+
+`compile` turns JavaScript into Hermes bytecode in-process, optimized as
+`hermesc -O` by default. It needs no `Runtime`, so it runs on any thread, and
+the bytecode keeps the source locations of throw sites.
+
+```rust,no_run
+use rusty_hermes::{CompileOptions, Runtime, compile};
+
+let options = CompileOptions::default().es6_block_scoping(true);
+let bytecode = match compile("let answer = 6 * 7; answer", "app.js", &options) {
+    Ok(bytecode) => bytecode,
+    Err(err) => {
+        // `app.js:<line>:<column>: error: ...`, one line per error.
+        for d in err.errors() {
+            eprintln!("{}:{}: {}", d.line, d.column, d.message);
+        }
+        panic!("{err}");
+    }
+};
+
+let rt = Runtime::new().unwrap();
+let prepared = rt.prepare_javascript_bytes(&bytecode, "app.js").unwrap();
+assert_eq!(rt.evaluate_prepared_javascript(&prepared).unwrap().as_number(), Some(42.0));
+```
+
+Compile with the language extensions that the runtime enables
+(`es6_block_scoping` with `RuntimeConfigBuilder::enable_block_scoping`,
+`async_generators` with `enable_async_generators`). Warnings, such as uses of
+undefined variables, do not fail the compilation.
+
 ## Crates
 
 - [`rusty_hermes`](./) - High-level, safe Rust bindings.
@@ -280,6 +311,7 @@ starts with `Out of memory`, and the runtime remains usable afterwards.
 ## Features
 
 - **Evaluate JavaScript** — eval strings, bytes or bytecode, prepared scripts, and JSON
+- **Compile to bytecode in-process** — `rusty_hermes::compile` runs the `hermesc` compiler without a subprocess or a runtime, with errors as values carrying a line and column
 - **Type-safe values** — numbers, strings, booleans, objects, arrays, symbols, bigints, arraybuffers, typed arrays
 - **Rich type conversions** — `IntoJs`/`FromJs` for all numeric types, `String`, `bool`, `Option<T>`, `Vec<T>`, maps and sets
 - **Host functions** — `#[hermes_op]` functions and capturing closures, with errors thrown as JS exceptions

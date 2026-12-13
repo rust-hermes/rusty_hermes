@@ -10,13 +10,20 @@ use std::process::Command;
 /// Static archives from the Hermes build that we link. `hermesvm_a` is an
 /// aggregate of every object library the VM needs (including the compiler),
 /// so the separate `hermescompiler` archive would only duplicate symbols.
-const LINK_ARCHIVES: &[&str] = &["hermesvm_a", "jsi", "boost_context"];
+/// `compileJS` holds only `hermes::compileJS`, the entry point of the
+/// compiler that `hermes__CompileJS` wraps; the rest of it is in `hermesvm_a`.
+const LINK_ARCHIVES: &[&str] = &["compileJS", "hermesvm_a", "jsi", "boost_context"];
+
+/// The CMake targets built from source: the archives in `LINK_ARCHIVES`
+/// that are not built as part of `hermesvm_a`.
+const EXTRA_BUILD_TARGETS: &[&str] = &["compileJS"];
 
 /// Every archive a prebuilt engine can hold, in link order: our binding
 /// first, since it uses the engine, then the engine, then (WebAssembly only)
 /// the C++ runtime and the wasi-libc emulation libraries.
 const PREBUILT_LINK_ORDER: &[&str] = &[
     "hermes_binding",
+    "compileJS",
     "hermesvm_a",
     "jsi",
     "boost_context",
@@ -51,6 +58,7 @@ const BINDING_SOURCES: &[&str] = &[
     "src/hermes_api.cc",
     "src/instrumentation.cc",
     "src/event_loop.cc",
+    "src/compiler.cc",
 ];
 const BINDING_HEADERS: &[&str] = &["src/binding.hpp", "src/binding_internal.hpp"];
 
@@ -376,6 +384,7 @@ fn build_from_source(
 
     let hermes_build = config.build();
     let hermes_build_dir = format!("{}/build", hermes_build.display());
+    build_extra_targets(Path::new(&hermes_build_dir), profile);
 
     // Expose the build directory to dependent crates via DEP_HERMES_BUILD_DIR.
     println!("cargo:build_dir={}", hermes_build_dir);
@@ -468,6 +477,31 @@ fn build_from_source(
         }
     }
     archives
+}
+
+/// Builds `EXTRA_BUILD_TARGETS` in the build tree that `cmake::Config`
+/// configured, which builds a single target.
+fn build_extra_targets(build_dir: &Path, profile: &str) {
+    let cmake = env::var_os("CMAKE").unwrap_or_else(|| "cmake".into());
+    let mut cmd = Command::new(&cmake);
+    cmd.arg("--build")
+        .arg(build_dir)
+        .args(["--config", profile]);
+    for target in EXTRA_BUILD_TARGETS {
+        cmd.args(["--target", target]);
+    }
+    if let Ok(jobs) = env::var("NUM_JOBS") {
+        cmd.args(["--parallel", &jobs]);
+    }
+    let status = cmd
+        .status()
+        .unwrap_or_else(|e| panic!("running {}: {e}", cmake.to_string_lossy()));
+    if !status.success() {
+        panic!(
+            "building {EXTRA_BUILD_TARGETS:?} in {} failed",
+            build_dir.display()
+        );
+    }
 }
 
 /// For the release workflow: copy the archives of a source build into

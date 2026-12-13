@@ -62,6 +62,7 @@ throws it into JavaScript as a real exception.
 - **Array / ArrayBuffer / TypedArray** — create, size, get/set by index, push, data pointer, detached check, MutableBuffer, Uint8Array views with bounds checks
 - **Function** — call (with/without this), call as constructor, create from host function, is host function, release
 - **Value / Symbol / BigInt / WeakObject** — release, strict equality, to string, clone, unique ID, BigInt conversions, weak references
+- **Compiler** — `hermes__CompileJS` compiles JavaScript to bytecode without a runtime, reporting diagnostics with line and column through a callback; `hermes__CompileOptions__Default`
 - **Hermes-specific** — bytecode check/version/sanity/prefetch/epilogue, sampling profiler, code coverage profiler, fatal handler
 - **Event loop control** — install/clear a control, run or free scheduled tasks
 

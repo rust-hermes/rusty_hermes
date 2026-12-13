@@ -627,6 +627,13 @@ macro_rules! layout {
 fn layouts_match() {
     let structs = [
         layout!(HermesValue { kind, data }),
+        layout!(HermesCompileOptions {
+            optimize,
+            inline_max_size,
+            emit_async_break_check,
+            enable_es6_block_scoping,
+            enable_async_generators,
+        }),
         layout!(HermesHeapStatsUpdate {
             fragment_index,
             num_objects,
@@ -713,6 +720,7 @@ fn layouts_match() {
     for e in [
         "HermesValueKind",
         "HermesErrorKind",
+        "HermesDiagnosticKind",
         "HermesCompilationMode",
         "HermesReleaseUnused",
     ] {
