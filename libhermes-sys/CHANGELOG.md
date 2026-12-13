@@ -1,3 +1,9 @@
+## 0.5.3 (2026-12-13)
+
+### Fixes
+
+- `hermes__Function__Call` converts the call's result without moving it through a temporary first.
+
 ## 0.5.2 (2026-12-13)
 
 ### Features
