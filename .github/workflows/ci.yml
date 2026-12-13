@@ -4,6 +4,9 @@ on:
     branches: ["main"]
   # Any base branch, so that stacked pull requests are tested too.
   pull_request:
+  # The Release workflow starts CI on the release pull request's branch this
+  # way, because its own pushes start no workflows.
+  workflow_dispatch:
 # A new push to a branch replaces the run in progress for it.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}

@@ -1,16 +1,17 @@
 name: Release
-# Runs on every push to main and releases the pending changesets
-# (.changeset/*.md). A push with no changesets and nothing unpublished stops
-# after the version job and releases nothing.
-#   1. version: `knope release` (knope.toml) bumps the crates and writes their
-#      changelogs, and the result is committed and pushed to main.
-#   2. engines: when libhermes-sys has an unpublished version, the prebuilt
-#      engines are built and tested from that commit.
+# Runs on every push to main.
+#   1. plan: with pending change files (.changeset/*.md), `knope release`
+#      (knope.toml) bumps the crates and writes their changelogs on the branch
+#      `release`, which this opens or updates as the release pull request.
+#      Merging that pull request is the release.
+#   2. engines: when libhermes-sys has a version that is not on crates.io, the
+#      prebuilt engines are built and tested from the pushed commit.
 #   3. publish: each crate whose version is not on crates.io yet gets its
 #      GitHub release <crate>/v<version> (libhermes-sys's carrying the engines,
 #      which its build script downloads) and is published to crates.io with
 #      trusted publishing.
-# A re-run skips whatever is already done. See RELEASING.md.
+# A push with no change files and nothing unpublished does nothing. A re-run
+# skips whatever is already done. See RELEASING.md.
 on:
   push:
     branches: [main]
@@ -24,13 +25,14 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CRATES: libhermes-sys rusty_hermes_macros rusty_hermes
+  RELEASE_BRANCH: release
 jobs:
-  version:
+  plan:
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
+      contents: read
     outputs:
-      sha: ${{ steps.commit.outputs.sha }}
+      sha: ${{ github.sha }}
       release: ${{ steps.plan.outputs.release }}
       engines: ${{ steps.plan.outputs.engines }}
     steps:
@@ -39,35 +41,8 @@ jobs:
         run: |
           echo "::error::Release only from main, not $GITHUB_REF"
           exit 1
-      # The tip of main, not the pushed commit: a run that waited behind
-      # another release must build on that release's commit to push.
       - uses: actions/checkout@v5
-        with:
-          ref: main
       - run: rustup update stable
-      - name: Apply the changesets
-        run: |
-          if compgen -G ".changeset/*.md" > /dev/null; then
-            cargo install knope --version 0.24.0 --locked
-            knope release
-            # knope adds an empty `dependencies = {}` under [workspace].
-            sed -i '/^dependencies = {}$/d' Cargo.toml
-          else
-            echo "No pending changesets."
-          fi
-      - name: Commit and push to main
-        id: commit
-        run: |
-          if [[ -n $(git status --porcelain) ]]; then
-            summary=$(cargo metadata --no-deps --format-version 1 \
-              | jq -r --arg crates "$CRATES" '.packages[] | select(.name | IN($crates | split(" ")[])) | "\(.name) \(.version)"')
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add -A
-            git commit -m "chore: release" -m "$summary"
-            git push origin HEAD:main
-          fi
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Plan
         id: plan
         run: |
@@ -82,22 +57,72 @@ jobs:
               if [[ $crate == libhermes-sys ]]; then engines=true; fi
             fi
           done
-          if [[ $release == false ]]; then echo "Nothing to release."; fi
+          if [[ $release == false ]]; then echo "Nothing to publish."; fi
           echo "release=$release" >> "$GITHUB_OUTPUT"
           echo "engines=$engines" >> "$GITHUB_OUTPUT"
+  release-pr:
+    runs-on: ubuntu-24.04
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+      pull-requests: write
+      # To start CI on the release pull request (see below).
+      actions: write
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup update stable
+      - name: Open or update the release pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! compgen -G ".changeset/*.md" > /dev/null; then
+            echo "No pending change files."
+            exit 0
+          fi
+          cargo install knope --version 0.24.0 --locked
+          git switch -C "$RELEASE_BRANCH"
+          knope release
+          # knope adds an empty `dependencies = {}` under [workspace].
+          sed -i '/^dependencies = {}$/d' Cargo.toml
+          versions=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r --arg crates "$CRATES" '.packages[] | select(.name | IN($crates | split(" ")[])) | "- `\(.name)` \(.version)"')
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "chore: release" -m "$versions"
+          # The branch belongs to this workflow and is rebuilt from main on
+          # every run.
+          git push --force origin "$RELEASE_BRANCH"
+          body=$(printf '%s\n\n%s\n\n%s\n' \
+            "Merging this pull request publishes these versions to crates.io:" \
+            "$versions" \
+            "It is updated on every push to main that brings change files. Edit the changelogs here before merging if needed; a later update replaces the edits.")
+          number=$(gh api "repos/$GITHUB_REPOSITORY/pulls?head=$GITHUB_REPOSITORY_OWNER:$RELEASE_BRANCH&state=open" --jq '.[0].number // empty')
+          if [[ -z $number ]]; then
+            number=$(gh api "repos/$GITHUB_REPOSITORY/pulls" -f title="chore: release" \
+              -f head="$RELEASE_BRANCH" -f base=main -f body="$body" --jq .number)
+            gh api "repos/$GITHUB_REPOSITORY/issues/$number/labels" -f "labels[]=no changeset" > /dev/null
+          else
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/pulls/$number" -f body="$body" > /dev/null
+          fi
+          echo "Release pull request: #$number"
+          # Pushes and pull requests made with the workflow token start no
+          # workflows, so start CI on the branch by hand: its checks count
+          # for the pull request's required status checks.
+          gh workflow run ci.yml --ref "$RELEASE_BRANCH"
 
   engines:
-    needs: version
-    if: needs.version.outputs.engines == 'true'
+    needs: plan
+    if: needs.plan.outputs.engines == 'true'
     uses: ./.github/workflows/prebuilt.yml
     with:
-      ref: ${{ needs.version.outputs.sha }}
+      ref: ${{ needs.plan.outputs.sha }}
 
   publish:
-    needs: [version, engines]
+    needs: [plan, engines]
     if: >-
-      always() && needs.version.result == 'success' &&
-      needs.version.outputs.release == 'true' &&
+      always() && needs.plan.result == 'success' &&
+      needs.plan.outputs.release == 'true' &&
       (needs.engines.result == 'success' || needs.engines.result == 'skipped')
     runs-on: ubuntu-24.04
     # crates.io trusted publishing accepts only this workflow file in this
@@ -109,7 +134,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ needs.version.outputs.sha }}
+          ref: ${{ needs.plan.outputs.sha }}
       - run: rustup update stable
       - if: needs.engines.result == 'success'
         uses: actions/download-artifact@v8
@@ -128,7 +153,7 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
           GH_TOKEN: ${{ github.token }}
-          SHA: ${{ needs.version.outputs.sha }}
+          SHA: ${{ needs.plan.outputs.sha }}
         run: |
           metadata=$(cargo metadata --no-deps --format-version 1)
           for crate in $CRATES; do
