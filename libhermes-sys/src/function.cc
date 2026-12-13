@@ -81,15 +81,15 @@ struct HermesValue hermes__Function__Call(
     const jsi::Value* args_data = jsi_args.data();
     size_t args_count = jsi_args.size();
 
-    jsi::Value result;
+    // The result is converted straight from the temporary, without moving
+    // it into a local first.
     if (this_val && this_val->kind == HermesValueKind_Object) {
       Borrowed<jsi::Object> thisObj(this_val->data.pointer);
-      result =
-          f.callWithThis(rt(hrt), thisObj.get(), args_data, args_count);
-    } else {
-      result = f.call(rt(hrt), args_data, args_count);
+      return jsi_value_to_c(
+          rt(hrt),
+          f.callWithThis(rt(hrt), thisObj.get(), args_data, args_count));
     }
-    return jsi_value_to_c(rt(hrt), std::move(result));
+    return jsi_value_to_c(rt(hrt), f.call(rt(hrt), args_data, args_count));
   });
 }
 

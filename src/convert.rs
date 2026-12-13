@@ -244,7 +244,7 @@ impl<'rt> FromJs<'rt> for () {
 
 impl<'rt> FromJs<'rt> for bool {
     fn from_js(_rt: &'rt Runtime, value: &Value<'rt>) -> Result<Self> {
-        value.as_bool().ok_or(Error::TypeError {
+        value.as_bool().ok_or_else(|| Error::TypeError {
             expected: "boolean",
             got: value.kind().name(),
         })
@@ -253,7 +253,7 @@ impl<'rt> FromJs<'rt> for bool {
 
 impl<'rt> FromJs<'rt> for f64 {
     fn from_js(_rt: &'rt Runtime, value: &Value<'rt>) -> Result<Self> {
-        value.as_number().ok_or(Error::TypeError {
+        value.as_number().ok_or_else(|| Error::TypeError {
             expected: "number",
             got: value.kind().name(),
         })

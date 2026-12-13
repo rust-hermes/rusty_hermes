@@ -1,6 +1,7 @@
 use std::ffi::c_void;
 
 use libhermes_sys::*;
+use std::mem::MaybeUninit;
 
 use crate::error::{Error, Result, check_error};
 use crate::{
@@ -388,7 +389,8 @@ const INLINE_ARGS: usize = 8;
 
 /// The raw values of a call's arguments, inline for short lists.
 pub(crate) enum RawArgs {
-    Inline([HermesValue; INLINE_ARGS], usize),
+    /// The first `len` slots are initialized.
+    Inline([MaybeUninit<HermesValue>; INLINE_ARGS], usize),
     Heap(Vec<HermesValue>),
 }
 
@@ -397,7 +399,10 @@ impl std::ops::Deref for RawArgs {
 
     fn deref(&self) -> &[HermesValue] {
         match self {
-            RawArgs::Inline(buf, len) => &buf[..*len],
+            // SAFETY: `raw_args` initialized the first `len` slots.
+            RawArgs::Inline(buf, len) => unsafe {
+                std::slice::from_raw_parts(buf.as_ptr().cast::<HermesValue>(), *len)
+            },
             RawArgs::Heap(v) => v,
         }
     }
@@ -409,9 +414,10 @@ pub(crate) fn raw_args(rt: &Runtime, args: &[Value<'_>]) -> Result<RawArgs> {
         crate::same_runtime(rt, a.rt)?;
     }
     if args.len() <= INLINE_ARGS {
-        let mut buf = [UNDEFINED; INLINE_ARGS];
+        // Only the slots in use are written.
+        let mut buf = [const { MaybeUninit::uninit() }; INLINE_ARGS];
         for (slot, a) in buf.iter_mut().zip(args) {
-            *slot = a.raw;
+            slot.write(a.raw);
         }
         Ok(RawArgs::Inline(buf, args.len()))
     } else {
