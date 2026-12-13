@@ -111,7 +111,8 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build
       - uses: mozilla-actions/sccache-action@v0.0.11
       - name: Run tests
-        run: cargo test -p rusty_hermes --no-default-features --verbose
+        # The doctests are examples of the default build, which evaluate source.
+        run: cargo test -p rusty_hermes --no-default-features --lib --tests --verbose
       - name: Lint
         run: cargo clippy -p rusty_hermes --no-default-features --all-targets -- -D warnings
       - name: sccache stats

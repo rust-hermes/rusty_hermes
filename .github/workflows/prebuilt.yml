@@ -63,6 +63,8 @@ jobs:
           - { target: wasm32-wasip3, os: ubuntu-24.04 }
     env:
       FEATURES: ${{ matrix.engine == 'lean' && '--no-default-features' || '' }}
+      # Without the doctests, which are examples of the default build.
+      TEST_TARGETS: ${{ matrix.engine == 'lean' && '--lib --tests' || '' }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -115,7 +117,7 @@ jobs:
           # The workspace path is native on every OS, which $PWD is not in
           # Git Bash on Windows.
           RUSTY_HERMES_ARCHIVE: ${{ github.workspace }}/dist/${{ steps.package.outputs.name }}.tar.gz
-        run: cargo test -p rusty_hermes --release --target ${{ matrix.target }} ${{ env.FEATURES }}
+        run: cargo test -p rusty_hermes --release --target ${{ matrix.target }} ${{ env.FEATURES }} ${{ env.TEST_TARGETS }}
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.package.outputs.name }}

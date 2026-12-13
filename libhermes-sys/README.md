@@ -80,6 +80,7 @@ compiler sees them), so a change to one without the other fails
 
 ## Features
 
+- `compiler` (default) — link the full engine. Without it, the lean engine is linked: the VM alone, which runs bytecode only; `hermes__CompileJS` then fails and evaluating source is an error.
 - `hermes-debug` — build the engine as a Debug build with assertions (also `HERMES_DEBUG=1`).
 - `intl` — enable ECMA-402 Intl (Apple platforms only).
 - `memory-instrumentation` — enable heap snapshots.

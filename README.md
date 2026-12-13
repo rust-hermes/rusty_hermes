@@ -302,6 +302,29 @@ Compile with the language extensions that the runtime enables
 `async_generators` with `enable_async_generators`). Warnings, such as uses of
 undefined variables, do not fail the compilation.
 
+## Lean engine
+
+Turn off the default `compiler` feature to link Hermes's lean VM: the engine
+without its parser, optimizer and bytecode generator. It runs Hermes
+bytecode only and is about half the size of the full engine.
+
+```toml
+rusty_hermes = { version = "0.4", default-features = false }
+```
+
+Compile your JavaScript ahead of time, with `hermesc` or with `compile` in a
+build that has the compiler, and run it with `Runtime::eval_bytes` or
+`Runtime::prepare_javascript_bytes`. The APIs that take source (`eval`,
+`eval_with_url`, `eval_with_source_map`, `prepare_javascript` and `compile`)
+exist only with the `compiler` feature. Source passed to `eval_bytes` is an
+error, and so are JavaScript's `eval()` and `Function()`. Everything else
+works the same, including `Function::from_constructor` and promise rejection
+tracking. The bytecode must come from the same Hermes version as the engine,
+so compile it with this crate's version.
+
+Any crate in the dependency graph that leaves the `compiler` feature on
+enables it for all of them.
+
 ## Crates
 
 - [`rusty_hermes`](./) - High-level, safe Rust bindings.
@@ -311,6 +334,7 @@ undefined variables, do not fail the compilation.
 ## Features
 
 - **Evaluate JavaScript** — eval strings, bytes or bytecode, prepared scripts, and JSON
+- **Lean engine** — without the default `compiler` feature, link only the VM, about half the size, to run precompiled bytecode
 - **Compile to bytecode in-process** — `rusty_hermes::compile` runs the `hermesc` compiler without a subprocess or a runtime, with errors as values carrying a line and column
 - **Type-safe values** — numbers, strings, booleans, objects, arrays, symbols, bigints, arraybuffers, typed arrays
 - **Rich type conversions** — `IntoJs`/`FromJs` for all numeric types, `String`, `bool`, `Option<T>`, `Vec<T>`, maps and sets
@@ -340,7 +364,8 @@ cached in `~/.cache/rusty_hermes` (`~/Library/Caches/rusty_hermes` on macOS,
 `%LOCALAPPDATA%\rusty_hermes` on Windows), so every project shares one copy.
 
 Prebuilt engines exist for `x86_64`/`aarch64` Linux (glibc), Apple silicon
-macOS, `x86_64` Windows (MSVC) and `wasm32-wasip3`, with the default features.
+macOS, `x86_64` Windows (MSVC) and `wasm32-wasip3`, with the default features
+and without the `compiler` feature (the lean engine).
 Other targets (Intel macOS among them), the `memory-instrumentation`, `intl`
 and `hermes-debug` features, and Windows builds with a static C runtime
 (`+crt-static`) need Hermes built from source, through the git dependency
