@@ -50,6 +50,8 @@ jobs:
           if compgen -G ".changeset/*.md" > /dev/null; then
             cargo install knope --version 0.24.0 --locked
             knope release
+            # knope adds an empty `dependencies = {}` under [workspace].
+            sed -i '/^dependencies = {}$/d' Cargo.toml
           else
             echo "No pending changesets."
           fi
