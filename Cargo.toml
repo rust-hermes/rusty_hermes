@@ -9,6 +9,8 @@ repository = "https://github.com/rust-hermes/rusty_hermes"
 license = "MIT"
 categories = ["api-bindings"]
 keywords = ["javascript", "hermes", "v8", "jsc", "spidermonkey"]
+# Repository tooling: CI and release automation (see RELEASING.md).
+exclude = ["/.changeset", "/.github", "/ci", "/knope.toml"]
 
 [workspace]
 members = ["libhermes-sys", "rusty_hermes_macros", "ci/downstream"]
