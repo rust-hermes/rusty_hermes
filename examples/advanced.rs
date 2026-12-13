@@ -167,8 +167,8 @@ fn main() {
         "Code coverage profiler enabled: {}",
         Runtime::is_code_coverage_profiler_enabled()
     );
-    let covered = Runtime::with_config(RuntimeConfig::builder().gc_name("coverage").build())
-        .unwrap();
+    let covered =
+        Runtime::with_config(RuntimeConfig::builder().gc_name("coverage").build()).unwrap();
     covered
         .eval_with_url(
             "function used() { return 1; }\nfunction unused() { return 2; }\nused();",
