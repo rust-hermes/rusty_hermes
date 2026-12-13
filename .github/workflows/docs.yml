@@ -2,6 +2,11 @@ name: Build docs
 on:
   push:
     branches: ["main"]
+# Pages runs one deployment at a time: queue new runs behind the one in
+# progress instead of letting them collide. Only the newest queued run is kept.
+concurrency:
+  group: pages
+  cancel-in-progress: false
 env:
   CARGO_TERM_COLOR: always
   SCCACHE_GHA_ENABLED: "true"
