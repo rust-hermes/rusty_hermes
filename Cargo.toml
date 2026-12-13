@@ -27,7 +27,6 @@ license = "MIT"
 # Lints shared by every crate in the workspace; each opts in with
 # `[lints] workspace = true`. CI runs clippy with `-D warnings`.
 [workspace.lints.rust]
-rust_2018_idioms = { level = "warn", priority = -1 }
 unsafe_op_in_unsafe_fn = "warn"
 
 [workspace.lints.clippy]
