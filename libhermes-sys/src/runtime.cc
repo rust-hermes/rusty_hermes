@@ -271,14 +271,53 @@ static HermesRt* finish_new_runtime(
 } // extern "C++"
 
 HermesRt* hermes__Runtime__New(void) {
+  hermes_binding::clear_create_error();
   try {
     return finish_new_runtime(facebook::hermes::makeHermesRuntime());
   } catch (...) {
+    // Classified in common.cc, like every other error of the binding.
+    hermes_binding::record_create_exception();
     return nullptr;
   }
 }
 
+} // extern "C"
+
+// The binding's own checks on the configuration. They report without
+// throwing: on macOS, a std::invalid_argument thrown here was not matched by
+// `catch (const std::exception&)`, so the reason was lost.
+static const char* invalid_config_reason(const HermesRuntimeConfig* cfg) {
+  switch (cfg->gc_should_release_unused) {
+    case HermesReleaseUnused_None:
+    case HermesReleaseUnused_Old:
+    case HermesReleaseUnused_YoungOnFull:
+    case HermesReleaseUnused_YoungAlways:
+      break;
+    default:
+      return "invalid gc_should_release_unused";
+  }
+  switch (cfg->compilation_mode) {
+    case HermesCompilationMode_Smart:
+    case HermesCompilationMode_ForceEager:
+    case HermesCompilationMode_ForceLazy:
+      break;
+    default:
+      return "invalid compilation_mode";
+  }
+  return nullptr;
+}
+
+extern "C" {
+
 HermesRt* hermes__Runtime__NewWithConfig(const HermesRuntimeConfig* cfg) {
+  hermes_binding::clear_create_error();
+  if (const char* reason = invalid_config_reason(cfg)) {
+    hermes_binding::set_create_error(reason);
+    if (cfg->gc_tripwire_finalizer) {
+      cfg->gc_tripwire_finalizer(cfg->gc_tripwire_user_data);
+    }
+    return nullptr;
+  }
   // Take ownership of the tripwire state first, so it is finalized on every
   // path out of this function.
   std::shared_ptr<TripwireHolder> tripwire;
@@ -292,6 +331,8 @@ HermesRt* hermes__Runtime__NewWithConfig(const HermesRuntimeConfig* cfg) {
       cfg->gc_tripwire_finalizer(cfg->gc_tripwire_user_data);
     }
   } catch (...) {
+    // Classified in common.cc, like every other error of the binding.
+    hermes_binding::record_create_exception();
     if (cfg->gc_tripwire_finalizer) {
       cfg->gc_tripwire_finalizer(cfg->gc_tripwire_user_data);
     }
@@ -393,8 +434,14 @@ HermesRt* hermes__Runtime__NewWithConfig(const HermesRuntimeConfig* cfg) {
     return finish_new_runtime(
         facebook::hermes::makeHermesRuntime(builder.build()));
   } catch (...) {
+    // Classified in common.cc, like every other error of the binding.
+    hermes_binding::record_create_exception();
     return nullptr;
   }
+}
+
+char* hermes__Runtime__TakeCreateError(size_t* out_len) {
+  return hermes_binding::take_create_error(out_len);
 }
 
 void hermes__Runtime__Delete(HermesRt* hrt) {
