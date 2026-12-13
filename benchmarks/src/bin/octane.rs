@@ -119,6 +119,14 @@ fn run() -> Result<(), String> {
     let hermes = exe(&build.join("bin"), "hermes");
     let hbc_dir = build.with_file_name("rhb-octane-hbc");
     if !source_only {
+        if HERMES_BUILD_DIR.is_empty() {
+            return Err(
+                "libhermes-sys used a prebuilt engine, so there is no Hermes build to \
+                        build the hermes tools in: build with RUSTY_HERMES_FROM_SOURCE=1, or \
+                        pass --source-only"
+                    .into(),
+            );
+        }
         eprintln!(
             "building the hermes and hermesc tools in {}",
             build.display()

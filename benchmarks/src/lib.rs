@@ -14,7 +14,8 @@ use std::time::Duration;
 pub mod jsi;
 pub mod wrapper;
 
-/// Where the Hermes build that libhermes-sys produced lives.
+/// Where the Hermes build that libhermes-sys produced lives; empty when it
+/// used a prebuilt engine instead of building Hermes from source.
 pub const HERMES_BUILD_DIR: &str = env!("RHB_HERMES_BUILD_DIR");
 /// The Hermes source tree (the libhermes-sys submodule).
 pub const HERMES_SRC_DIR: &str = env!("RHB_HERMES_SRC_DIR");

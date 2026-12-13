@@ -9,8 +9,10 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=cpp/jsi_bench.cpp");
 
-    let build_dir =
-        env::var("DEP_HERMES_BUILD_DIR").expect("libhermes-sys sets DEP_HERMES_BUILD_DIR");
+    // Only set when libhermes-sys built Hermes from source (the default in a
+    // checkout), not with a prebuilt engine. Only `octane` needs it, to
+    // build the `hermes` tool, and says so when it is missing.
+    let build_dir = env::var("DEP_HERMES_BUILD_DIR").unwrap_or_default();
     println!("cargo:rustc-env=RHB_HERMES_BUILD_DIR={build_dir}");
 
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
