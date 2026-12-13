@@ -314,15 +314,20 @@ and `hermes-debug` features, and Windows builds with a static C runtime
 (`+crt-static`) need Hermes built from source, through the git dependency
 below.
 
-> rusty_hermes is not on crates.io yet. Until it is, use the git dependency
-> below, which builds Hermes from source.
-
 | Variable | Effect |
 | --- | --- |
 | `RUSTY_HERMES_FROM_SOURCE=1` / `0` | Build Hermes from source, or use a prebuilt engine even in a git checkout |
 | `RUSTY_HERMES_ARCHIVE=<path>` | Use this prebuilt engine file as is, for offline builds |
 | `RUSTY_HERMES_MIRROR=<url>` | Download from a mirror of the GitHub releases instead (`<url>/libhermes-sys/v<version>/<file>`) |
 | `RUSTY_HERMES_CACHE_DIR=<dir>` | Cache downloads here |
+
+For a self-contained Linux binary, enable the `static-libstdcxx` feature to
+link libstdc++ statically; the binary then depends only on libc, libm and
+libgcc_s. It works with the prebuilt engines. It needs the static libstdc++
+archive (in `libstdc++-<version>-dev` on Debian/Ubuntu, `libstdc++-static` on
+Fedora) and a C++ compiler to locate it. Avoid it if the same process also
+loads other C++ libraries that share standard library types with Hermes
+across their APIs. On macOS, Windows and WebAssembly it does nothing.
 
 ### Building from source
 

@@ -82,6 +82,7 @@ compiler sees them), so a change to one without the other fails
 - `hermes-debug` — build the engine as a Debug build with assertions (also `HERMES_DEBUG=1`).
 - `intl` — enable ECMA-402 Intl (Apple platforms only).
 - `memory-instrumentation` — enable heap snapshots.
+- `static-libstdcxx` — link libstdc++ statically (Linux and other targets that use libstdc++).
 
 ## Installation
 
