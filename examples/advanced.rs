@@ -182,6 +182,8 @@ fn main() {
         .iter()
         .filter(|f| f.source == "coverage.js")
         .collect();
+    // The top-level script counts as a function, so this is 2: the script
+    // and used(). unused() never ran and is not listed.
     println!("Executed functions in coverage.js: {}", ran.len());
     for f in &ran {
         println!("  segment {} offset {}", f.segment_id, f.virtual_offset);
