@@ -159,10 +159,33 @@ fn main() {
     println!("GC: allocated bytes {before} -> {after}");
 
     // -- Code coverage profiler ----------------------------------------------
+    // The profiler records functions as they run, so enable it before the
+    // runtime you want to cover evaluates anything. Results are keyed by
+    // the runtime's GC name; give it one to find its entry.
+    Runtime::enable_code_coverage_profiler();
     println!(
         "Code coverage profiler enabled: {}",
         Runtime::is_code_coverage_profiler_enabled()
     );
+    let covered = Runtime::with_config(RuntimeConfig::builder().gc_name("coverage").build())
+        .unwrap();
+    covered
+        .eval_with_url(
+            "function used() { return 1; }\nfunction unused() { return 2; }\nused();",
+            "coverage.js",
+        )
+        .unwrap();
+    Runtime::disable_code_coverage_profiler();
+
+    let executed = Runtime::executed_functions().unwrap();
+    let ran: Vec<_> = executed["coverage"]
+        .iter()
+        .filter(|f| f.source == "coverage.js")
+        .collect();
+    println!("Executed functions in coverage.js: {}", ran.len());
+    for f in &ran {
+        println!("  segment {} offset {}", f.segment_id, f.virtual_offset);
+    }
 
     // -- Profiling registration ----------------------------------------------
     rt.register_for_profiling();
