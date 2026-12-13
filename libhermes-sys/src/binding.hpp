@@ -825,6 +825,71 @@ bool hermes__HermesBytecodeSanityCheckMsg(
     size_t len,
     char** out_msg);
 
+// ---------------------------------------------------------------------------
+// Compiler: JavaScript to Hermes bytecode, without a runtime
+// ---------------------------------------------------------------------------
+
+// Severity of a compiler diagnostic (mirror hermes::DiagnosticHandler::Kind).
+enum HermesDiagnosticKind {
+  HermesDiagnosticKind_Error = 0,
+  HermesDiagnosticKind_Warning = 1,
+  HermesDiagnosticKind_Note = 2,
+};
+
+// Options for hermes__CompileJS (mirror hermes::CompileJSOptions). Obtain the
+// compiler's defaults with hermes__CompileOptions__Default.
+struct HermesCompileOptions {
+  // Run the full optimization pipeline, as `hermesc -O`.
+  bool optimize;
+  // Maximum number of instructions (beyond parameter handling) of a small
+  // function the optimizer inlines.
+  uint32_t inline_max_size;
+  // Emit the checks that let a runtime interrupt the code, as for time
+  // limits.
+  bool emit_async_break_check;
+  // As `hermesc -Xes6-block-scoping`.
+  bool enable_es6_block_scoping;
+  // As `hermesc -Xasync-generators`.
+  bool enable_async_generators;
+};
+
+// Receives one diagnostic of a compilation: `line` and `column` are 1-based,
+// or 0 when the diagnostic has no location. `message` (UTF-8, not
+// NUL-terminated) is only valid during the call. The callback must not let
+// anything unwind out of it.
+typedef void (*HermesCompileDiagnosticCallback)(
+    enum HermesDiagnosticKind kind,
+    int32_t line,
+    int32_t column,
+    const char* message,
+    size_t message_len,
+    void* user_data);
+
+// Fill `out` with the compiler's default options.
+void hermes__CompileOptions__Default(struct HermesCompileOptions* out);
+
+// Compile the UTF-8 JavaScript `source` to Hermes bytecode. `source_url`
+// names the source in diagnostics and in stack traces of the compiled code.
+// `source_map` (may be NULL) is a JSON source map of `source`, whose
+// locations stack traces then report. `options` may be NULL for the
+// defaults. Every diagnostic, including warnings, goes to `on_diagnostic`
+// (may be NULL). Thread-safe: needs no runtime.
+//
+// Returns the bytecode as an allocated buffer (free with hermes__Free) and
+// writes its length to `out_len`, or returns NULL (and writes 0) when
+// compilation fails; the errors went to `on_diagnostic`.
+uint8_t* hermes__CompileJS(
+    const char* source,
+    size_t source_len,
+    const char* source_url,
+    size_t source_url_len,
+    const char* source_map,
+    size_t source_map_len,
+    const struct HermesCompileOptions* options,
+    HermesCompileDiagnosticCallback on_diagnostic,
+    void* user_data,
+    size_t* out_len);
+
 // Execution time limit
 void hermes__Runtime__WatchTimeLimit(HermesRt* rt, uint32_t timeout_ms);
 void hermes__Runtime__UnwatchTimeLimit(HermesRt* rt);

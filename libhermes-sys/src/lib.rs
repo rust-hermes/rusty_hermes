@@ -110,6 +110,43 @@ pub const HermesErrorKind_SyntaxError: i32 = 4;
 pub const HermesErrorKind_TypeError: i32 = 5;
 pub const HermesErrorKind_URIError: i32 = 6;
 
+/// Severity of a compiler diagnostic, for [`HermesCompileDiagnosticCallback`].
+pub const HermesDiagnosticKind_Error: i32 = 0;
+pub const HermesDiagnosticKind_Warning: i32 = 1;
+pub const HermesDiagnosticKind_Note: i32 = 2;
+
+/// Options for [`hermes__CompileJS`] (mirror `hermes::CompileJSOptions`).
+/// Obtain the compiler's defaults with [`hermes__CompileOptions__Default`].
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HermesCompileOptions {
+    /// Run the full optimization pipeline, as `hermesc -O`.
+    pub optimize: bool,
+    /// Maximum number of instructions (beyond parameter handling) of a small
+    /// function the optimizer inlines.
+    pub inline_max_size: u32,
+    /// Emit the checks that let a runtime interrupt the code, as for time
+    /// limits.
+    pub emit_async_break_check: bool,
+    /// As `hermesc -Xes6-block-scoping`.
+    pub enable_es6_block_scoping: bool,
+    /// As `hermesc -Xasync-generators`.
+    pub enable_async_generators: bool,
+}
+
+/// Receives one diagnostic of a compilation: `line` and `column` are 1-based,
+/// or 0 when the diagnostic has no location. `message` (UTF-8, not
+/// NUL-terminated) is only valid during the call. The callback must not
+/// unwind.
+pub type HermesCompileDiagnosticCallback = unsafe extern "C" fn(
+    kind: i32,
+    line: i32,
+    column: i32,
+    message: *const c_char,
+    message_len: usize,
+    user_data: *mut c_void,
+);
+
 /// Value kind tags, matching jsi::Value::ValueKind.
 pub const HermesValueKind_Undefined: i32 = 0;
 pub const HermesValueKind_Null: i32 = 1;
@@ -973,6 +1010,34 @@ unsafe extern "C" {
         len: usize,
         out_msg: *mut *mut c_char,
     ) -> bool;
+
+    // -----------------------------------------------------------------------
+    // Compiler: JavaScript to Hermes bytecode, without a runtime
+    // -----------------------------------------------------------------------
+
+    /// Fill `out` with the compiler's default options.
+    pub fn hermes__CompileOptions__Default(out: *mut HermesCompileOptions);
+    /// Compile the UTF-8 JavaScript `source` to Hermes bytecode.
+    /// `source_url` names the source in diagnostics and stack traces;
+    /// `source_map` (may be null) is a JSON source map of `source`;
+    /// `options` may be null for the defaults. Every diagnostic, including
+    /// warnings, goes to `on_diagnostic`. Thread-safe: needs no runtime.
+    ///
+    /// Returns the bytecode (free with [`hermes__Free`]) and writes its
+    /// length to `out_len`, or returns null (and writes 0) when compilation
+    /// fails; the errors went to `on_diagnostic`.
+    pub fn hermes__CompileJS(
+        source: *const c_char,
+        source_len: usize,
+        source_url: *const c_char,
+        source_url_len: usize,
+        source_map: *const c_char,
+        source_map_len: usize,
+        options: *const HermesCompileOptions,
+        on_diagnostic: Option<HermesCompileDiagnosticCallback>,
+        user_data: *mut c_void,
+        out_len: *mut usize,
+    ) -> *mut u8;
 
     // Execution time limit
     pub fn hermes__Runtime__WatchTimeLimit(rt: *mut HermesRt, timeout_ms: u32);
