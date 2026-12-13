@@ -1,5 +1,8 @@
 //! Regression tests for the defects found in the December 2026 audit. Each
 //! test is named after the behavior it guarantees.
+//!
+//! These tests run JavaScript source, which needs the `compiler` feature.
+#![cfg(feature = "compiler")]
 
 use std::cell::RefCell;
 

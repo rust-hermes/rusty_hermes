@@ -1,5 +1,8 @@
 //! Host callbacks: values from other runtimes, panics in callbacks the engine
 //! makes, and the crate's JavaScript helpers under tampered globals.
+//!
+//! These tests run JavaScript source, which needs the `compiler` feature.
+#![cfg(feature = "compiler")]
 
 use std::cell::RefCell;
 use std::rc::Rc;

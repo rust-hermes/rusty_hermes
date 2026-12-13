@@ -16,7 +16,12 @@ exclude = [
 ]
 
 [features]
-default = []
+default = ["compiler"]
+# The full engine, which compiles JavaScript source. Without it the lean
+# engine is linked: the VM alone, which runs Hermes bytecode only and is
+# considerably smaller. `hermes__CompileJS` then fails, and evaluating source
+# fails with an error.
+compiler = []
 # Build the Hermes engine itself as a Debug build (slow, with assertions).
 hermes-debug = []
 # Enable ECMA-402 Intl. Only supported on Apple platforms (and Android);

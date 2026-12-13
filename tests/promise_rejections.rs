@@ -1,3 +1,6 @@
+// These tests run JavaScript source, which needs the `compiler` feature.
+#![cfg(feature = "compiler")]
+
 use std::cell::RefCell;
 use std::rc::Rc;
 

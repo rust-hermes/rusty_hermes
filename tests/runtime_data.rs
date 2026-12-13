@@ -1,4 +1,7 @@
 //! Tests for per-runtime data (`Runtime::set_data` / `Runtime::data`).
+//!
+//! These tests run JavaScript source, which needs the `compiler` feature.
+#![cfg(feature = "compiler")]
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

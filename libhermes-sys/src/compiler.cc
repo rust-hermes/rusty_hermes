@@ -2,6 +2,10 @@
 //
 // Wraps hermes::compileJS (API/hermes/CompileJS.h), which lives in the
 // engine's `compileJS` library: the same compiler `hermesc` runs.
+//
+// The lean engine (built without the `compiler` feature, which defines
+// RUSTY_HERMES_LEAN) has no compiler: there hermes__CompileJS always fails,
+// with a diagnostic that says so. CompileJS.h itself is header-only.
 
 #include "binding.hpp"
 
@@ -16,6 +20,7 @@
 
 namespace {
 
+#ifndef RUSTY_HERMES_LEAN
 // Forwards every diagnostic of a compilation to the embedder's callback.
 class ForwardingHandler : public hermes::DiagnosticHandler {
  public:
@@ -48,6 +53,7 @@ class ForwardingHandler : public hermes::DiagnosticHandler {
   HermesCompileDiagnosticCallback cb_;
   void* user_data_;
 };
+#endif
 
 } // namespace
 
@@ -74,6 +80,22 @@ uint8_t* hermes__CompileJS(
     void* user_data,
     size_t* out_len) {
   *out_len = 0;
+#ifdef RUSTY_HERMES_LEAN
+  (void)source;
+  (void)source_len;
+  (void)source_url;
+  (void)source_url_len;
+  (void)source_map;
+  (void)source_map_len;
+  (void)options;
+  if (on_diagnostic) {
+    static const char msg[] =
+        "this is the lean Hermes engine, which has no compiler: build with "
+        "the `compiler` feature to compile JavaScript source";
+    on_diagnostic(
+        HermesDiagnosticKind_Error, 0, 0, msg, sizeof(msg) - 1, user_data);
+  }
+#else
   try {
     hermes::CompileJSOptions opts;
     if (options) {
@@ -116,6 +138,7 @@ uint8_t* hermes__CompileJS(
           HermesDiagnosticKind_Error, 0, 0, msg, sizeof(msg) - 1, user_data);
     }
   }
+#endif
   return nullptr;
 }
 

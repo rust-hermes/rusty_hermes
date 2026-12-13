@@ -1,5 +1,8 @@
 //! Tests for arrays, typed arrays and handle conversions, among the JSI APIs
 //! added in the 2026 Hermes static_h update.
+//!
+//! These tests run JavaScript source, which needs the `compiler` feature.
+#![cfg(feature = "compiler")]
 
 use rusty_hermes::{Array, ArrayBuffer, JsString, Runtime, Uint8Array, Value};
 

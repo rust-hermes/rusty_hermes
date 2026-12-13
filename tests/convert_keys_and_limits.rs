@@ -1,5 +1,8 @@
 //! Regression tests for #41 (map/enum `FromJs` keys) and #39 (strings over
 //! the engine's length limit).
+//!
+//! These tests run JavaScript source, which needs the `compiler` feature.
+#![cfg(feature = "compiler")]
 
 use std::collections::{BTreeMap, HashMap};
 

@@ -1,3 +1,6 @@
+// These tests run JavaScript source, which needs the `compiler` feature.
+#![cfg(feature = "compiler")]
+
 use rusty_hermes::{Error, Function, Object, Runtime, Value};
 
 fn point(rt: &Runtime) -> Function<'_> {

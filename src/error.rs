@@ -483,7 +483,7 @@ mod tests {
         assert_eq!(clear_pending(raw, 7u64), 7);
         assert!(!unsafe { hermes__Runtime__HasPendingError(raw) });
         // The next unrelated operation is not blamed for it.
-        assert_eq!(rt.eval("1").unwrap().as_number(), Some(1.0));
+        assert!(rt.global().has("Object").unwrap());
         assert!(!clear_pending(raw, false));
     }
 
@@ -491,7 +491,7 @@ mod tests {
     fn sentinel_getters_clear_a_pending_error() {
         let rt = Runtime::new().unwrap();
         let raw = rt.as_raw();
-        let obj = rt.eval("({})").unwrap().into_object().unwrap();
+        let obj = crate::Object::new(&rt).unwrap();
         let checks: Vec<Box<dyn Fn()>> = vec![
             Box::new(|| {
                 let _ = obj.is_array();

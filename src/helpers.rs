@@ -8,10 +8,16 @@
 //! with `HermesInternal.enablePromiseRejectionTracker` for
 //! [`Runtime::set_promise_rejection_tracker`](crate::Runtime::set_promise_rejection_tracker).
 //! Capturing them is a handful of property reads. The constructor script
-//! itself is compiled on first use, once per runtime, and receives the
+//! itself is loaded on first use, once per runtime, and receives the
 //! captured intrinsics as arguments. Code that later replaces those globals
 //! does not affect either feature, and runtimes that never make a
-//! constructor never pay for compiling the script.
+//! constructor never pay for loading the script.
+//!
+//! The constructor script ships compiled, in `helpers.hbc`, so the lean
+//! engine (without the `compiler` feature) runs it too. The
+//! `bytecode_is_current` test checks that the file matches [`SOURCE`]; after
+//! a change to the script or an engine update, rebuild it with
+//! `RUSTY_HERMES_BLESS=1 cargo test --lib helpers`.
 
 use std::cell::OnceCell;
 use std::rc::Rc;
@@ -34,6 +40,7 @@ const HELPERS: RuntimeDataKey = RuntimeDataKey::from_u128(0x5d1b8e4c_2f7a_4c39_9
 /// new object as `this`. Named through a computed key so `.name` is right.
 /// The `length` descriptor has a null prototype, so properties added to
 /// `Object.prototype` cannot leak into it.
+#[cfg_attr(not(feature = "compiler"), allow(dead_code))]
 const SOURCE: &str = r#"(function (defineProperty, apply, TypeErrorCtor) {
   "use strict";
   return function constructorFactory(name, length, init) {
@@ -86,6 +93,10 @@ impl Intrinsics {
     }
 }
 
+/// [`SOURCE`] compiled with the default [`CompileOptions`](crate::CompileOptions)
+/// under [`SOURCE_URL`].
+const BYTECODE: &[u8] = include_bytes!("helpers.hbc");
+
 pub(crate) struct Helpers {
     intrinsics: Intrinsics,
     /// `constructorFactory`, once compiled.
@@ -99,7 +110,12 @@ impl Helpers {
         if let Some(factory) = self.constructor_factory.get() {
             return factory.get(rt)?.into_function();
         }
-        let make = rt.eval_with_url(SOURCE, SOURCE_URL)?.into_function()?;
+        let make = rt.eval_bytes(BYTECODE, SOURCE_URL);
+        // An engine of another bytecode version cannot run the shipped
+        // bytecode; with a compiler, compile the script instead.
+        #[cfg(feature = "compiler")]
+        let make = make.or_else(|_| rt.eval_with_url(SOURCE, SOURCE_URL));
+        let make = make?.into_function()?;
         let i = &self.intrinsics;
         let factory = make
             .call(&[
@@ -169,5 +185,28 @@ pub(crate) fn get(rt: &Runtime) -> Result<Rc<Helpers>> {
     match rt.data::<Helpers>(HELPERS) {
         Some(h) => Ok(h),
         None => install(rt),
+    }
+}
+
+#[cfg(all(test, feature = "compiler"))]
+mod tests {
+    use super::*;
+
+    /// `helpers.hbc` is [`SOURCE`] compiled by the linked engine. Set
+    /// `RUSTY_HERMES_BLESS=1` to rewrite it.
+    #[test]
+    fn bytecode_is_current() {
+        let compiled =
+            crate::compile(SOURCE, SOURCE_URL, &crate::CompileOptions::default()).unwrap();
+        if std::env::var_os("RUSTY_HERMES_BLESS").is_some() {
+            let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/helpers.hbc");
+            std::fs::write(path, &compiled).unwrap();
+        } else {
+            assert!(
+                compiled == BYTECODE,
+                "src/helpers.hbc is out of date: rebuild it with \
+                 `RUSTY_HERMES_BLESS=1 cargo test --lib helpers`"
+            );
+        }
     }
 }

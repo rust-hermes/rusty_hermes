@@ -2,6 +2,9 @@
 //!
 //! The profiler's enable flag is process-wide, so this file holds a single
 //! test: other tests in the same binary would race on the flag.
+//!
+//! These tests run JavaScript source, which needs the `compiler` feature.
+#![cfg(feature = "compiler")]
 
 use rusty_hermes::{ExecutedFunction, Runtime, RuntimeConfig};
 

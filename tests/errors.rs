@@ -1,6 +1,9 @@
 //! Error propagation and reporting: identity of errors rethrown through host
 //! functions (#37), NUL-safe messages, `Display` and `strict_equals` (#42),
 //! and no stale pending errors after sentinel-returning wrappers (#43).
+//!
+//! These tests run JavaScript source, which needs the `compiler` feature.
+#![cfg(feature = "compiler")]
 
 use rusty_hermes::{Error, Function, Runtime, Value};
 

@@ -1,5 +1,8 @@
 //! Tests for the `jsi::Instrumentation` wrappers: GC stats, heap snapshots to
 //! a writer, heap sampling and heap object tracking.
+//!
+//! These tests run JavaScript source, which needs the `compiler` feature.
+#![cfg(feature = "compiler")]
 
 use rusty_hermes::{Runtime, RuntimeConfig};
 
