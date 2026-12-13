@@ -170,6 +170,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty_hermes_benches"
+version = "0.0.0"
+dependencies = [
+ "cc",
+ "libhermes-sys",
+ "rusty_hermes",
+]
+
+[[package]]
 name = "rusty_hermes_macros"
 version = "0.2.1"
 dependencies = [

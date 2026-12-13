@@ -7,7 +7,7 @@ use libhermes_sys::*;
 
 use crate::callback;
 use crate::convert::into_js_checked;
-use crate::error::{Error, Result, check_error};
+use crate::error::{Error, Result, check_error, check_value_error};
 use crate::property_key::{PropertyKey, sealed::RawKey};
 use crate::propnameid::PropNameId;
 use crate::value::{Value, impl_handle};
@@ -150,7 +150,7 @@ impl<'rt> Object<'rt> {
                 Key::Value(k) => hermes__Object__GetProperty__Value(rt, obj, k),
             }
         })?;
-        check_error(rt)?;
+        check_value_error(rt, &raw)?;
         Ok(unsafe { Value::from_raw(self.rt, raw) })
     }
 

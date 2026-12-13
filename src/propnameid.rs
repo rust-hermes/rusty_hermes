@@ -3,7 +3,7 @@ use std::ffi::c_void;
 use libhermes_sys::*;
 
 use crate::error::Result;
-use crate::string::{LossyDecoder, StringData, ensure_ascii, read_utf8, read_utf16, visit_data};
+use crate::string::{LossyDecoder, StringData, ensure_ascii, read_utf16, visit_data};
 use crate::{JsString, Runtime, Symbol, handle_result};
 
 /// A JavaScript property name identifier.
@@ -79,11 +79,10 @@ impl<'rt> PropNameId<'rt> {
         })
     }
 
-    /// Get the UTF-8 string representation.
+    /// Get the name as a Rust `String`. Each unpaired surrogate becomes
+    /// U+FFFD, as in the engine's UTF-8 conversion.
     pub fn to_rust_string(&self) -> Result<String> {
-        read_utf8(self.rt.raw, "property name conversion", |len| unsafe {
-            hermes__PropNameID__ToUtf8Alloc(self.rt.raw, self.pv, len)
-        })
+        self.to_rust_string_lossy()
     }
 
     /// Create a property name from UTF-16 code units. Unpaired surrogates are

@@ -13,7 +13,7 @@ keywords = ["javascript", "hermes", "v8", "jsc", "spidermonkey"]
 exclude = ["/.changeset", "/.github", "/ci", "/knope.toml"]
 
 [workspace]
-members = ["libhermes-sys", "rusty_hermes_macros", "ci/downstream"]
+members = ["libhermes-sys", "rusty_hermes_macros", "ci/downstream", "benchmarks"]
 
 [features]
 default = []

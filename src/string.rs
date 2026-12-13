@@ -48,17 +48,40 @@ pub(crate) fn read_utf8_lossy(
 }
 
 /// Read a JS string pointer value into a Rust `String` in a single pass.
+///
+/// Decodes the engine's characters in place: no intermediate UTF-8 buffer is
+/// allocated, and the text is the same as the engine's UTF-8 conversion
+/// gives, each unpaired surrogate replaced with U+FFFD.
 pub(crate) fn pv_to_rust_string(rt: *mut HermesRt, pv: *const c_void) -> Result<String> {
-    read_utf8(rt, "string conversion", |len| unsafe {
-        hermes__String__ToUtf8Alloc(rt, pv, len)
-    })
+    match decode_string(rt, pv) {
+        Some(s) => Ok(s),
+        None => {
+            check_error(rt)?;
+            Err(Error::RuntimeError("string conversion failed".into()))
+        }
+    }
+}
+
+/// Decode a JS string pointer value into a Rust `String`, or `None` if the
+/// engine failed, leaving its pending error in place.
+fn decode_string(rt: *mut HermesRt, pv: *const c_void) -> Option<String> {
+    let mut decoder = LossyDecoder::default();
+    // SAFETY: the closure only appends to a Rust string.
+    let ok = unsafe {
+        visit_data_raw(
+            |chunk| decoder.push(chunk),
+            |cb, ctx| hermes__String__GetData(rt, pv, cb, ctx),
+        )
+    };
+    ok.then(|| decoder.finish())
 }
 
 /// Read a JS string pointer value into a Rust `String`, using lossy
 /// conversion for invalid UTF-8 and swallowing engine errors.
 pub(crate) fn pv_to_rust_string_lossy(rt: *mut HermesRt, pv: *const c_void) -> String {
-    read_utf8_lossy(rt, |len| unsafe {
-        hermes__String__ToUtf8Alloc(rt, pv, len)
+    decode_string(rt, pv).unwrap_or_else(|| {
+        unsafe { crate::error::discard_pending_error(rt) };
+        String::new()
     })
 }
 
@@ -210,6 +233,23 @@ pub(crate) unsafe fn visit_data<F: FnMut(StringData<'_>)>(
     Ok(())
 }
 
+/// Like [`visit_data`] for an `f` that cannot panic, but only reports
+/// whether the engine succeeded and leaves any pending error in place.
+///
+/// # Safety
+/// As for [`visit_data`].
+unsafe fn visit_data_raw<F: FnMut(StringData<'_>)>(
+    f: F,
+    get: impl FnOnce(HermesStringDataCallback, *mut c_void) -> bool,
+) -> bool {
+    let mut visitor = DataVisitor { f, panic: None };
+    let ok = get(data_trampoline::<F>, (&raw mut visitor).cast());
+    if let Some(payload) = visitor.panic {
+        resume_unwind(payload);
+    }
+    ok
+}
+
 /// Builds a Rust `String` from [`StringData`] runs, replacing each unpaired
 /// surrogate with U+FFFD. A surrogate pair may be split across two runs.
 #[derive(Default)]
@@ -227,10 +267,18 @@ impl LossyDecoder {
                     return;
                 }
                 self.flush_pending();
-                match std::str::from_utf8(bytes) {
-                    Ok(s) if bytes.is_ascii() => self.out.push_str(s),
+                if bytes.is_ascii() {
+                    // SAFETY: ASCII is valid UTF-8.
+                    let s = unsafe { std::str::from_utf8_unchecked(bytes) };
+                    if self.out.is_empty() {
+                        // The common case, a single run: one exact allocation.
+                        self.out = s.to_owned();
+                    } else {
+                        self.out.push_str(s);
+                    }
+                } else {
                     // Not expected from the engine: read the bytes as Latin-1.
-                    _ => self.out.extend(bytes.iter().map(|&b| char::from(b))),
+                    self.out.extend(bytes.iter().map(|&b| char::from(b)));
                 }
             }
             StringData::Utf16(units) => {

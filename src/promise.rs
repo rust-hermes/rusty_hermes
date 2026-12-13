@@ -44,11 +44,9 @@ impl Runtime {
             tracker.handled(rt, id, &args[1], &promise);
             Ok(Value::undefined(rt))
         })?;
-        // Compiled once per runtime, with `HermesInternal` captured before
-        // any user code ran.
-        let enable = crate::helpers::get(self)?.enable_rejection_tracker(self)?;
-        enable.call(&[on_unhandled.into(), on_handled.into()])?;
-        Ok(())
+        // `HermesInternal` and its tracker were captured before any user
+        // code ran.
+        crate::helpers::get(self)?.enable_rejection_tracker(self, on_unhandled, on_handled)
     }
 }
 

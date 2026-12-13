@@ -4,7 +4,7 @@ use std::ptr::NonNull;
 use libhermes_sys::*;
 
 use crate::convert::{FromJs, IntoJs};
-use crate::error::{Error, Result, check_error};
+use crate::error::{Error, Result, check_value_error};
 use crate::value::{UNDEFINED, Value, impl_handle, raw_args};
 use crate::{JsString, Runtime, handle_result, same_runtime};
 
@@ -171,7 +171,7 @@ impl<'rt> Function<'rt> {
         let raw = unsafe {
             hermes__Function__Call(self.rt.raw, self.pv, &this, c_args.as_ptr(), c_args.len())
         };
-        check_error(self.rt.raw)?;
+        check_value_error(self.rt.raw, &raw)?;
         Ok(unsafe { Value::from_raw(self.rt, raw) })
     }
 
@@ -181,7 +181,7 @@ impl<'rt> Function<'rt> {
         let raw = unsafe {
             hermes__Function__CallAsConstructor(self.rt.raw, self.pv, c_args.as_ptr(), c_args.len())
         };
-        check_error(self.rt.raw)?;
+        check_value_error(self.rt.raw, &raw)?;
         Ok(unsafe { Value::from_raw(self.rt, raw) })
     }
 
@@ -201,7 +201,7 @@ impl<'rt> Function<'rt> {
                 c_args.len(),
             )
         };
-        check_error(self.rt.raw)?;
+        check_value_error(self.rt.raw, &raw)?;
         Ok(unsafe { Value::from_raw(self.rt, raw) })
     }
 
