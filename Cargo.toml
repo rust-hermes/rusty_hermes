@@ -1,12 +1,12 @@
 [package]
 name = "rusty_hermes"
 description = "Rust wrapper for Facebook's Hermes JavaScript engine"
-version = "0.4.2"
-edition = "2024"
-rust-version = "1.88"
-authors = ["Rust Hermes, Mish Ushakov <mishushakov@users.noreply.github.com>"]
-repository = "https://github.com/rust-hermes/rusty_hermes"
-license = "MIT"
+version = "0.4.3"
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+license.workspace = true
 categories = ["api-bindings"]
 keywords = ["javascript", "hermes", "v8", "jsc", "spidermonkey"]
 # Repository tooling: CI and release automation (see RELEASING.md).
@@ -14,6 +14,27 @@ exclude = ["/.changeset", "/.github", "/ci", "/knope.toml"]
 
 [workspace]
 members = ["libhermes-sys", "rusty_hermes_macros", "ci/downstream", "benchmarks"]
+
+# Metadata shared by every crate in the workspace. A crate opts in per field
+# with `<field>.workspace = true`.
+[workspace.package]
+edition = "2024"
+rust-version = "1.88"
+authors = ["Rust Hermes, Mish Ushakov <mishushakov@users.noreply.github.com>"]
+repository = "https://github.com/rust-hermes/rusty_hermes"
+license = "MIT"
+
+# Lints shared by every crate in the workspace; each opts in with
+# `[lints] workspace = true`. CI runs clippy with `-D warnings`.
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+
+[lints]
+workspace = true
 
 [features]
 default = ["compiler"]
@@ -33,7 +54,7 @@ memory-instrumentation = ["libhermes-sys/memory-instrumentation"]
 static-libstdcxx = ["libhermes-sys/static-libstdcxx"]
 
 [dependencies]
-libhermes-sys = { path = "libhermes-sys", version = "0.5.2", default-features = false }
+libhermes-sys = { path = "libhermes-sys", version = "0.5.3", default-features = false }
 rusty_hermes_macros = { path = "rusty_hermes_macros", version = "0.2.1" }
 
 # The examples run JavaScript source.
