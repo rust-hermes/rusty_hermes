@@ -1,5 +1,8 @@
 //! Tests for the soundness and lossy-conversion bugs #29 to #32. Each test is
 //! named after the behavior it guarantees.
+//!
+//! These tests run JavaScript source, which needs the `compiler` feature.
+#![cfg(feature = "compiler")]
 
 use std::cell::Cell;
 use std::rc::Rc;

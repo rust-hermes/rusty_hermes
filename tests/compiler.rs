@@ -1,4 +1,7 @@
 //! Tests for compiling JavaScript to bytecode in-process with `compile`.
+//!
+//! These tests run JavaScript source, which needs the `compiler` feature.
+#![cfg(feature = "compiler")]
 
 use rusty_hermes::{CompileOptions, DiagnosticKind, Error, Runtime, RuntimeConfig, compile};
 

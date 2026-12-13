@@ -37,14 +37,22 @@ env:
   WASI_SDK_VERSION: "34"
 jobs:
   build:
-    name: ${{ matrix.target }}
+    name: ${{ matrix.target }} (${{ matrix.engine }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      # One engine per target, with the default features: features that
-      # change the engine (`memory-instrumentation`, `intl`, `hermes-debug`)
-      # build from source.
+      # Two engines per target, with the default features (`full`) and
+      # without the `compiler` feature (`lean`, the VM alone). Other features
+      # that change the engine (`memory-instrumentation`, `intl`,
+      # `hermes-debug`) build from source.
       matrix:
+        target:
+          - x86_64-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
+          - aarch64-apple-darwin
+          - x86_64-pc-windows-msvc
+          - wasm32-wasip3
+        engine: [full, lean]
         include:
           # Linux engines are built on the oldest supported Ubuntu, so that
           # they link against the libstdc++ of older distributions too.
@@ -53,6 +61,8 @@ jobs:
           - { target: aarch64-apple-darwin, os: macos-15 }
           - { target: x86_64-pc-windows-msvc, os: windows-2025 }
           - { target: wasm32-wasip3, os: ubuntu-24.04 }
+    env:
+      FEATURES: ${{ matrix.engine == 'lean' && '--no-default-features' || '' }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -87,7 +97,7 @@ jobs:
           RUSTY_HERMES_PACKAGE_DIR: ${{ github.workspace }}/dist
         run: >
           cargo build -p libhermes-sys --release --verbose
-          --target ${{ matrix.target }}
+          --target ${{ matrix.target }} ${{ env.FEATURES }}
       # Cargo runs in the default shell, PowerShell on Windows: in Git Bash,
       # Git's /usr/bin/link shadows the MSVC linker. Packaging needs bash.
       - name: Package
@@ -105,7 +115,7 @@ jobs:
           # The workspace path is native on every OS, which $PWD is not in
           # Git Bash on Windows.
           RUSTY_HERMES_ARCHIVE: ${{ github.workspace }}/dist/${{ steps.package.outputs.name }}.tar.gz
-        run: cargo test -p rusty_hermes --release --target ${{ matrix.target }}
+        run: cargo test -p rusty_hermes --release --target ${{ matrix.target }} ${{ env.FEATURES }}
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.package.outputs.name }}
@@ -147,6 +157,8 @@ jobs:
           export RUSTY_HERMES_MIRROR="file://$PWD/mirror"
           cargo run -p rusty_hermes --example hello
           test -f "$RUSTY_HERMES_CACHE_DIR"/libhermes-*-x86_64-unknown-linux-gnu.tar.gz
+          cargo test -p rusty_hermes --no-default-features --test lean
+          test -f "$RUSTY_HERMES_CACHE_DIR"/libhermes-*-x86_64-unknown-linux-gnu-lean.tar.gz
       - uses: actions/upload-artifact@v7
         with:
           name: SHA256SUMS

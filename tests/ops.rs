@@ -1,3 +1,6 @@
+// These tests run JavaScript source, which needs the `compiler` feature.
+#![cfg(feature = "compiler")]
+
 use rusty_hermes::{Error, FromJs, IntoJs, Object, Runtime, hermes_op};
 
 // -- Basic hermes_op ---------------------------------------------------------

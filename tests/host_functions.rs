@@ -1,5 +1,8 @@
 //! Tests for host functions and the closures behind them, among the JSI APIs
 //! added in the 2026 Hermes static_h update.
+//!
+//! These tests run JavaScript source, which needs the `compiler` feature.
+#![cfg(feature = "compiler")]
 
 use rusty_hermes::{Function, JsString, Runtime, Value, hermes_op};
 

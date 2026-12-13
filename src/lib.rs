@@ -49,6 +49,7 @@ mod bigint;
 mod bytecode;
 mod callback;
 mod code_coverage;
+#[cfg(feature = "compiler")]
 mod compiler;
 mod config;
 mod convert;
@@ -76,6 +77,7 @@ pub use array::Array;
 pub use array_buffer::{ArrayBuffer, MutableBuffer};
 pub use bigint::BigInt;
 pub use code_coverage::ExecutedFunction;
+#[cfg(feature = "compiler")]
 pub use compiler::{CompileError, CompileOptions, Diagnostic, DiagnosticKind, compile};
 pub use config::{
     CompilationMode, ReleaseUnused, RuntimeConfig, RuntimeConfigBuilder, TripwireContext,
@@ -346,11 +348,13 @@ impl Runtime {
     }
 
     /// Evaluate a JavaScript string. Source URL defaults to `"<eval>"`.
+    #[cfg(feature = "compiler")]
     pub fn eval(&self, code: &str) -> Result<Value<'_>> {
         self.eval_bytes(code.as_bytes(), "<eval>")
     }
 
     /// Evaluate a JavaScript string with a custom source URL (for stack traces).
+    #[cfg(feature = "compiler")]
     pub fn eval_with_url(&self, code: &str, url: &str) -> Result<Value<'_>> {
         self.eval_bytes(code.as_bytes(), url)
     }
@@ -358,7 +362,8 @@ impl Runtime {
     /// Evaluate JavaScript source or Hermes bytecode from raw bytes.
     ///
     /// Hermes detects bytecode automatically (see
-    /// [`is_hermes_bytecode`](Self::is_hermes_bytecode)).
+    /// [`is_hermes_bytecode`](Self::is_hermes_bytecode)). Without the
+    /// `compiler` feature only bytecode runs: source is an error.
     pub fn eval_bytes(&self, code: &[u8], url: &str) -> Result<Value<'_>> {
         let raw = unsafe {
             hermes__Runtime__EvaluateJavaScript(
@@ -431,6 +436,7 @@ impl Runtime {
     }
 
     /// Evaluate JavaScript with an associated source map.
+    #[cfg(feature = "compiler")]
     pub fn eval_with_source_map(
         &self,
         code: &str,
@@ -454,6 +460,7 @@ impl Runtime {
     }
 
     /// Pre-compile JavaScript for later evaluation.
+    #[cfg(feature = "compiler")]
     pub fn prepare_javascript(&self, code: &str, url: &str) -> Result<PreparedJavaScript> {
         self.prepare_javascript_bytes(code.as_bytes(), url)
     }
@@ -463,7 +470,7 @@ impl Runtime {
     ///
     /// Hermes detects bytecode automatically (see
     /// [`is_hermes_bytecode`](Self::is_hermes_bytecode)). Source is compiled
-    /// here; bytecode is kept as is, after the same check as
+    /// here (without the `compiler` feature, source is an error); bytecode is kept as is, after the same check as
     /// [`bytecode_sanity_check`](Self::bytecode_sanity_check), so a buffer of
     /// the wrong bytecode version or a truncated one is an error. That check
     /// covers the file header only: like [`eval_bytes`](Self::eval_bytes),

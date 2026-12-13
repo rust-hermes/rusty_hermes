@@ -16,7 +16,12 @@ exclude = ["/.changeset", "/.github", "/ci", "/knope.toml"]
 members = ["libhermes-sys", "rusty_hermes_macros", "ci/downstream"]
 
 [features]
-default = []
+default = ["compiler"]
+# The JavaScript compiler: `Runtime::eval`, `Runtime::prepare_javascript`
+# and `compile` take source, and JS `eval()` and `Function()` work. Without
+# it the lean engine is linked, which runs Hermes bytecode only (compile it
+# ahead of time with `hermesc` or `compile`) and is considerably smaller.
+compiler = ["libhermes-sys/compiler"]
 # Build the Hermes engine as a Debug build (slow, with assertions).
 hermes-debug = ["libhermes-sys/hermes-debug"]
 # Enable ECMA-402 Intl where the engine supports it (Apple platforms).
@@ -28,5 +33,34 @@ memory-instrumentation = ["libhermes-sys/memory-instrumentation"]
 static-libstdcxx = ["libhermes-sys/static-libstdcxx"]
 
 [dependencies]
-libhermes-sys = { path = "libhermes-sys", version = "0.5.1" }
+libhermes-sys = { path = "libhermes-sys", version = "0.5.1", default-features = false }
 rusty_hermes_macros = { path = "rusty_hermes_macros", version = "0.2.1" }
+
+# The examples run JavaScript source.
+[[example]]
+name = "advanced"
+required-features = ["compiler"]
+
+[[example]]
+name = "derive"
+required-features = ["compiler"]
+
+[[example]]
+name = "hello"
+required-features = ["compiler"]
+
+[[example]]
+name = "host_functions"
+required-features = ["compiler"]
+
+[[example]]
+name = "host_objects"
+required-features = ["compiler"]
+
+[[example]]
+name = "objects_and_arrays"
+required-features = ["compiler"]
+
+[[example]]
+name = "prototypes"
+required-features = ["compiler"]

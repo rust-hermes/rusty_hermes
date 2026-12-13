@@ -1,5 +1,8 @@
 //! Tests for the sampling profiler, among the JSI APIs added in the 2026 Hermes
 //! static_h update.
+//!
+//! These tests run JavaScript source, which needs the `compiler` feature.
+#![cfg(feature = "compiler")]
 
 #[cfg(not(target_family = "wasm"))]
 use std::sync::Mutex;

@@ -1,3 +1,6 @@
+// These tests run JavaScript source, which needs the `compiler` feature.
+#![cfg(feature = "compiler")]
+
 use rusty_hermes::{
     Array, ArrayBuffer, BigInt, Function, JsString, Object, PropNameId, Runtime, RuntimeConfig,
     Value, WeakObject, hermes_op,

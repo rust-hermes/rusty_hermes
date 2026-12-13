@@ -8,6 +8,12 @@
 //! `HermesInternal.enablePromiseRejectionTracker`) in their closure. Code
 //! that later replaces those globals does not affect them, and no new module
 //! is compiled per call.
+//!
+//! The script ships compiled, in `helpers.hbc`, so the lean engine (without
+//! the `compiler` feature) runs it too and no runtime spends time compiling
+//! it. The `bytecode_is_current` test checks that the file matches
+//! [`SOURCE`]; after a change to the script or an engine update, rebuild it
+//! with `RUSTY_HERMES_BLESS=1 cargo test --lib helpers`.
 
 use std::rc::Rc;
 
@@ -35,6 +41,7 @@ const HELPERS: RuntimeDataKey = RuntimeDataKey::from_u128(0x5d1b8e4c_2f7a_4c39_9
 ///
 /// Descriptor and option objects have a null prototype, so properties added
 /// to `Object.prototype` cannot leak into them.
+#[cfg_attr(not(feature = "compiler"), allow(dead_code))]
 const SOURCE: &str = r#"(function () {
   const defineProperty = Object.defineProperty;
   const apply = Reflect.apply;
@@ -78,6 +85,10 @@ const SOURCE: &str = r#"(function () {
   };
 })()"#;
 
+/// [`SOURCE`] compiled with the default [`CompileOptions`](crate::CompileOptions)
+/// under [`SOURCE_URL`].
+const BYTECODE: &[u8] = include_bytes!("helpers.hbc");
+
 pub(crate) struct Helpers {
     constructor_factory: Persistent,
     /// `None` when the runtime has no `HermesInternal`.
@@ -108,7 +119,12 @@ pub(crate) const SOURCE_URL: &str = "<rusty_hermes helpers>";
 /// Build the helpers for `rt` and keep them in its runtime data. Called when
 /// the runtime is created; [`get`] retries if this failed.
 pub(crate) fn install(rt: &Runtime) -> Result<Rc<Helpers>> {
-    let helpers = rt.eval_with_url(SOURCE, SOURCE_URL)?.into_object()?;
+    let helpers = rt.eval_bytes(BYTECODE, SOURCE_URL);
+    // An engine of another bytecode version cannot run the shipped bytecode;
+    // with a compiler, compile the script instead.
+    #[cfg(feature = "compiler")]
+    let helpers = helpers.or_else(|_| rt.eval_with_url(SOURCE, SOURCE_URL));
+    let helpers = helpers?.into_object()?;
     let constructor_factory = Persistent::new(helpers.get("constructorFactory")?.into_function()?);
     let enable = helpers.get("enableRejectionTracker")?;
     let enable_rejection_tracker = if enable.is_undefined() {
@@ -132,5 +148,28 @@ pub(crate) fn get(rt: &Runtime) -> Result<Rc<Helpers>> {
     match rt.data::<Helpers>(HELPERS) {
         Some(h) => Ok(h),
         None => install(rt),
+    }
+}
+
+#[cfg(all(test, feature = "compiler"))]
+mod tests {
+    use super::*;
+
+    /// `helpers.hbc` is [`SOURCE`] compiled by the linked engine. Set
+    /// `RUSTY_HERMES_BLESS=1` to rewrite it.
+    #[test]
+    fn bytecode_is_current() {
+        let compiled =
+            crate::compile(SOURCE, SOURCE_URL, &crate::CompileOptions::default()).unwrap();
+        if std::env::var_os("RUSTY_HERMES_BLESS").is_some() {
+            let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/helpers.hbc");
+            std::fs::write(path, &compiled).unwrap();
+        } else {
+            assert!(
+                compiled == BYTECODE,
+                "src/helpers.hbc is out of date: rebuild it with \
+                 `RUSTY_HERMES_BLESS=1 cargo test --lib helpers`"
+            );
+        }
     }
 }
