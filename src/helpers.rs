@@ -1,48 +1,42 @@
-//! JavaScript helpers the crate builds on, kept once per runtime.
+//! JavaScript the crate builds on, kept once per runtime.
 //!
-//! [`Function::from_constructor`](crate::Function::from_constructor) and
-//! [`Runtime::set_promise_rejection_tracker`](crate::Runtime::set_promise_rejection_tracker)
-//! are partly written in JavaScript. The intrinsics those helpers use
-//! (`Object.defineProperty`, `Reflect.apply`, `TypeError`, `HermesInternal`
-//! and its `enablePromiseRejectionTracker`) are captured when the runtime is
-//! created, before any user code runs: a handful of property reads. The
-//! helper script itself is compiled on first use, once per runtime, and
-//! receives the captured intrinsics as arguments. Code that later replaces
-//! those globals does not affect the helpers, and runtimes that never use
-//! them never pay for compiling the script.
+//! [`Function::from_constructor`](crate::Function::from_constructor) is
+//! partly written in JavaScript: a host function cannot be a constructor, so
+//! it is wrapped in an ordinary JavaScript function. The intrinsics that
+//! wrapper uses (`Object.defineProperty`, `Reflect.apply`, `TypeError`) are
+//! captured when the runtime is created, before any user code runs, together
+//! with `HermesInternal.enablePromiseRejectionTracker` for
+//! [`Runtime::set_promise_rejection_tracker`](crate::Runtime::set_promise_rejection_tracker).
+//! Capturing them is a handful of property reads. The constructor script
+//! itself is compiled on first use, once per runtime, and receives the
+//! captured intrinsics as arguments. Code that later replaces those globals
+//! does not affect either feature, and runtimes that never make a
+//! constructor never pay for compiling the script.
 
 use std::cell::OnceCell;
 use std::rc::Rc;
 
 use crate::error::{Error, Result};
 use crate::runtime_data::RuntimeDataKey;
-use crate::{Function, Persistent, Runtime, Value};
+use crate::{Function, Object, Persistent, Runtime, Value};
 
 /// Runtime data slot holding the [`Helpers`].
 // 5d1b8e4c-2f7a-4c39-9e06-b8a41c7d3f52
 const HELPERS: RuntimeDataKey = RuntimeDataKey::from_u128(0x5d1b8e4c_2f7a_4c39_9e06_b8a41c7d3f52);
 
 /// Evaluates to a function that takes the captured intrinsics
-/// `(defineProperty, apply, TypeErrorCtor, internal, enableTracker)` and
-/// returns an object holding `constructorFactory` and
-/// `enableRejectionTracker`. The script reads no globals.
+/// `(defineProperty, apply, TypeErrorCtor)` and returns
+/// `constructorFactory(name, length, init)`. The script reads no globals.
 ///
-/// `constructorFactory(name, length, init)` turns a host function into a
-/// constructor: an ordinary JavaScript function, so `new`, `instanceof`,
-/// `.prototype` and `class ... extends` all work, whose body runs the host
-/// function with the new object as `this`. Named through a computed key so
-/// `.name` is right.
-///
-/// `enableRejectionTracker(onUnhandled, onHandled)` hands the host callbacks
-/// to the engine's tracker. `allRejections` reports every reason, not only
-/// errors from the engine's whitelist. It is `undefined` when the runtime has
-/// no `HermesInternal`.
-///
-/// Descriptor and option objects have a null prototype, so properties added
-/// to `Object.prototype` cannot leak into them.
-const SOURCE: &str = r#"(function (defineProperty, apply, TypeErrorCtor, internal, enableTracker) {
+/// `constructorFactory` turns a host function into a constructor: an
+/// ordinary JavaScript function, so `new`, `instanceof`, `.prototype` and
+/// `class ... extends` all work, whose body runs the host function with the
+/// new object as `this`. Named through a computed key so `.name` is right.
+/// The `length` descriptor has a null prototype, so properties added to
+/// `Object.prototype` cannot leak into it.
+const SOURCE: &str = r#"(function (defineProperty, apply, TypeErrorCtor) {
   "use strict";
-  const constructorFactory = function (name, length, init) {
+  return function constructorFactory(name, length, init) {
     const C = { [name]: function () {
       if (new.target === undefined) {
         throw new TypeErrorCtor("Constructor " + name + " requires 'new'");
@@ -55,34 +49,17 @@ const SOURCE: &str = r#"(function (defineProperty, apply, TypeErrorCtor, interna
     defineProperty(C, "length", { __proto__: null, value: length, configurable: true });
     return C;
   };
-
-  const enableRejectionTracker = typeof enableTracker !== "function"
-    ? undefined
-    : function (onUnhandled, onHandled) {
-        apply(enableTracker, internal, [{
-          __proto__: null,
-          allRejections: true,
-          onUnhandled: onUnhandled,
-          onHandled: onHandled,
-        }]);
-      };
-
-  return {
-    __proto__: null,
-    constructorFactory: constructorFactory,
-    enableRejectionTracker: enableRejectionTracker,
-  };
 })"#;
 
-/// The intrinsics the helper script uses, captured before user code runs.
+/// The intrinsics the crate's JavaScript relies on, captured before user code
+/// runs.
 struct Intrinsics {
     define_property: Persistent,
     apply: Persistent,
     type_error: Persistent,
-    /// `undefined` when the runtime has no `HermesInternal` object.
-    internal: Persistent,
-    /// `undefined` when `internal` is, or has no such property.
-    enable_tracker: Persistent,
+    /// `HermesInternal` and its `enablePromiseRejectionTracker`; `None` when
+    /// the runtime has no `HermesInternal` object or it has no such function.
+    rejection_tracker: Option<(Persistent, Persistent)>,
 }
 
 impl Intrinsics {
@@ -92,88 +69,80 @@ impl Intrinsics {
         let object = global.get("Object")?.into_object()?;
         let reflect = global.get("Reflect")?.into_object()?;
         let internal = global.get("HermesInternal")?;
-        let enable_tracker = if internal.is_object() {
-            internal
-                .duplicate()?
-                .into_object()?
+        let rejection_tracker = match internal.into_object() {
+            Ok(internal) => internal
                 .get("enablePromiseRejectionTracker")?
-        } else {
-            Value::undefined(rt)
-        };
-        let internal = if internal.is_object() {
-            internal
-        } else {
-            Value::undefined(rt)
+                .into_function()
+                .ok()
+                .map(|enable| (Persistent::new(internal), Persistent::new(enable))),
+            Err(_) => None,
         };
         Ok(Intrinsics {
             define_property: Persistent::new(object.get("defineProperty")?),
             apply: Persistent::new(reflect.get("apply")?),
             type_error: Persistent::new(global.get("TypeError")?),
-            internal: Persistent::new(internal),
-            enable_tracker: Persistent::new(enable_tracker),
+            rejection_tracker,
         })
     }
 }
 
-/// The compiled helper functions.
-struct Built {
-    constructor_factory: Persistent,
-    /// `None` when the runtime has no `HermesInternal`.
-    enable_rejection_tracker: Option<Persistent>,
-}
-
 pub(crate) struct Helpers {
     intrinsics: Intrinsics,
-    built: OnceCell<Built>,
+    /// `constructorFactory`, once compiled.
+    constructor_factory: OnceCell<Persistent>,
 }
 
 impl Helpers {
-    /// Compile the helper script and run it with the captured intrinsics,
-    /// unless that was done already.
-    fn built(&self, rt: &Runtime) -> Result<&Built> {
-        if let Some(built) = self.built.get() {
-            return Ok(built);
+    /// The constructor factory, compiling the script and running it with the
+    /// captured intrinsics on first use.
+    pub(crate) fn constructor_factory<'rt>(&self, rt: &'rt Runtime) -> Result<Function<'rt>> {
+        if let Some(factory) = self.constructor_factory.get() {
+            return factory.get(rt)?.into_function();
         }
         let make = rt.eval_with_url(SOURCE, SOURCE_URL)?.into_function()?;
         let i = &self.intrinsics;
-        let helpers = make
+        let factory = make
             .call(&[
                 i.define_property.get(rt)?,
                 i.apply.get(rt)?,
                 i.type_error.get(rt)?,
-                i.internal.get(rt)?,
-                i.enable_tracker.get(rt)?,
             ])?
-            .into_object()?;
-        let constructor_factory =
-            Persistent::new(helpers.get("constructorFactory")?.into_function()?);
-        let enable = helpers.get("enableRejectionTracker")?;
-        let enable_rejection_tracker = if enable.is_undefined() {
-            None
-        } else {
-            Some(Persistent::new(enable.into_function()?))
-        };
-        // Building runs no code that can reach the helpers again, so the
-        // cell is still empty here.
-        Ok(self.built.get_or_init(|| Built {
-            constructor_factory,
-            enable_rejection_tracker,
-        }))
+            .into_function()?;
+        // Compiling and running the script cannot reach the helpers again,
+        // so the cell is still empty here.
+        let _ = self
+            .constructor_factory
+            .set(Persistent::new(factory.duplicate()?));
+        Ok(factory)
     }
 
-    pub(crate) fn constructor_factory<'rt>(&self, rt: &'rt Runtime) -> Result<Function<'rt>> {
-        self.built(rt)?.constructor_factory.get(rt)?.into_function()
-    }
-
-    pub(crate) fn enable_rejection_tracker<'rt>(&self, rt: &'rt Runtime) -> Result<Function<'rt>> {
-        match &self.built(rt)?.enable_rejection_tracker {
-            Some(f) => f.get(rt)?.into_function(),
-            None => Err(Error::RuntimeError(
+    /// Hand `on_unhandled` and `on_handled` to the engine's promise rejection
+    /// tracker, reporting every rejection reason.
+    pub(crate) fn enable_rejection_tracker<'rt>(
+        &self,
+        rt: &'rt Runtime,
+        on_unhandled: Function<'rt>,
+        on_handled: Function<'rt>,
+    ) -> Result<()> {
+        let Some((internal, enable)) = &self.intrinsics.rejection_tracker else {
+            return Err(Error::RuntimeError(
                 "promise rejection tracking needs HermesInternal, which this runtime does not \
                  enable"
                     .into(),
-            )),
-        }
+            ));
+        };
+        // A null prototype, so properties added to `Object.prototype` cannot
+        // leak into the options. `allRejections` reports every reason, not
+        // only errors from the engine's whitelist.
+        let options = Object::create_with_prototype(rt, &Value::null(rt))?;
+        options.set("allRejections", true)?;
+        options.set("onUnhandled", on_unhandled)?;
+        options.set("onHandled", on_handled)?;
+        enable
+            .get(rt)?
+            .into_function()?
+            .call_with_this(&internal.get(rt)?, &[options.into()])?;
+        Ok(())
     }
 }
 
@@ -188,7 +157,7 @@ pub(crate) fn install(rt: &Runtime) -> Result<Rc<Helpers>> {
         HELPERS,
         Helpers {
             intrinsics: Intrinsics::capture(rt)?,
-            built: OnceCell::new(),
+            constructor_factory: OnceCell::new(),
         },
     );
     rt.data::<Helpers>(HELPERS)
