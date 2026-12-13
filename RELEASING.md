@@ -1,11 +1,14 @@
 # Releasing
 
-Releases are made with [release-plz](https://release-plz.dev). Every push to
-`main` updates a release PR (branch `release-plz-*`) that bumps the versions
+Releases are made with [release-plz](https://release-plz.dev). Running the
+[Release](.github/workflows/release.yml) workflow by hand on `main` (Actions →
+Release → Run workflow, or `gh workflow run release.yml --ref main`) opens or
+updates a release PR (branch `release-plz-*`) that bumps the versions
 of the crates that changed and updates their `CHANGELOG.md`, worked out from
 the [Conventional Commits](CONTRIBUTING.md#commit-messages) merged since the
-last release. **Merging the release PR is the release.** Its workflow,
-[Release](.github/workflows/release.yml), then:
+last release. Pushes to `main` don't touch the release PR; run the workflow
+again to bring it up to date. **Merging the release PR is the release.** The
+same workflow then runs on that merge and:
 
 1. **Builds the prebuilt engines**, when `libhermes-sys` has a version with no
    GitHub release yet. The [Prebuilt engines](.github/workflows/prebuilt.yml)
@@ -25,7 +28,7 @@ rebuilt once their release exists; to rebuild them, delete the release and
 its tag first.
 
 To review the release PR, check the version bumps and edit the changelogs if
-needed; release-plz keeps hand edits until the next push to `main` regenerates
+needed; release-plz keeps hand edits until the workflow is run again and regenerates
 the PR.
 
 ## Setup

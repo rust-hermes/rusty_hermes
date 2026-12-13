@@ -1,10 +1,14 @@
 name: Release
-# release-plz keeps a release PR open with the next versions and changelogs.
-# Merging that PR releases: when libhermes-sys has a new version, the
+# Running this workflow by hand on main makes release-plz open or update a
+# release PR with the next versions and changelogs. Merging that PR releases: when libhermes-sys has a new version, the
 # prebuilt engines are built from the merged commit and published as its
 # GitHub release first; then release-plz publishes the crates to crates.io and
 # tags them. See RELEASING.md.
 on:
+  # Opens or updates the release PR. Run it on main.
+  workflow_dispatch:
+  # Publishes, but only for the merge of a release PR: every other push to
+  # main stops at the plan job.
   push:
     branches: [main]
 permissions:
@@ -13,7 +17,7 @@ env:
   CARGO_TERM_COLOR: always
 jobs:
   plan:
-    if: github.repository_owner == 'rust-hermes'
+    if: github.repository_owner == 'rust-hermes' && github.event_name == 'push'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -92,7 +96,9 @@ jobs:
 
   release-plz-pr:
     name: Release-plz PR
-    if: github.repository_owner == 'rust-hermes'
+    if: >-
+      github.repository_owner == 'rust-hermes' &&
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       pull-requests: write
