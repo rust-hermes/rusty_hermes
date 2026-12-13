@@ -166,6 +166,14 @@ fn main() {
     let wasi = target_os == "wasi";
     let windows = target_os == "windows";
     let msvc = windows && target_env == "msvc";
+    // The C++ standard library for the final link, on targets other than
+    // Apple and WASI, and whether to link it statically.
+    let stdlib = if wasi || target_vendor == "apple" {
+        None
+    } else {
+        cxx_stdlib(&target_os, &target_env)
+    };
+    let static_cxx = static_libstdcxx(stdlib.as_deref());
 
     if use_prebuilt(engine.needs_source(msvc), &hermes_src) {
         let archive = prebuilt_archive(&manifest_dir, &prebuilt_name(&target));
@@ -194,6 +202,7 @@ fn main() {
             &hermes_src,
             wasi_sdk.as_ref(),
             Windows { windows, msvc },
+            static_cxx,
             &out_dir,
         );
         if let Some(package_dir) = env::var_os(ENV_PACKAGE_DIR) {
@@ -214,7 +223,9 @@ fn main() {
             // PlatformIntlApple is Objective-C++ on top of Foundation.
             println!("cargo:rustc-link-lib=framework=Foundation");
         }
-    } else if let Some(stdlib) = cxx_stdlib(&target_os, &target_env) {
+    } else if static_cxx {
+        link_static_libstdcxx();
+    } else if let Some(stdlib) = stdlib {
         // Unicode support comes from Hermes's own tables (PlatformUnicodeHermes),
         // so no ICU is linked. The C++ runtime is linked again after the
         // Hermes archives, which need it too.
@@ -294,6 +305,7 @@ fn build_from_source(
     hermes_src: &Path,
     wasi: Option<&WasiSdk>,
     Windows { windows, msvc }: Windows,
+    static_cxx: bool,
     out_dir: &Path,
 ) -> Vec<PathBuf> {
     for file in BINDING_SOURCES.iter().chain(BINDING_HEADERS) {
@@ -405,6 +417,10 @@ fn build_from_source(
         for flag in WASI_EH_FLAGS {
             binding.flag(flag);
         }
+    }
+    if static_cxx {
+        // cc would otherwise emit a dynamic `-lstdc++` of its own.
+        binding.cpp_link_stdlib(None);
     }
     binding.compile("hermes_binding");
     let mut archives = vec![out_dir.join(archive_file("hermes_binding", msvc))];
@@ -638,6 +654,52 @@ fn crt_static() -> bool {
 
 fn feature(name: &str) -> bool {
     env::var_os(format!("CARGO_FEATURE_{name}")).is_some()
+}
+
+/// Whether the `static-libstdcxx` feature applies: it links libstdc++
+/// statically, so only where libstdc++ is the C++ runtime. Elsewhere (Apple's
+/// libc++ is part of the OS, MSVC and WASI link theirs statically already) it
+/// warns and does nothing.
+fn static_libstdcxx(stdlib: Option<&str>) -> bool {
+    if !feature("STATIC_LIBSTDCXX") {
+        return false;
+    }
+    if stdlib == Some("stdc++") {
+        return true;
+    }
+    println!(
+        "cargo:warning=the `static-libstdcxx` feature has no effect on this target, \
+         whose C++ runtime is not a dynamically linked libstdc++"
+    );
+    false
+}
+
+/// Links `libstdc++.a` into the final binary. The archive lives in the C++
+/// compiler's private library directory, which rustc does not search, so ask
+/// the compiler where it is. `-bundle` leaves it out of this crate's rlib and
+/// passes it to the final link instead.
+fn link_static_libstdcxx() {
+    let compiler = cc::Build::new().cpp(true).get_compiler();
+    let output = compiler
+        .to_command()
+        .arg("-print-file-name=libstdc++.a")
+        .output()
+        .unwrap_or_else(|e| panic!("running {}: {e}", compiler.path().display()));
+    let path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    // When the file is missing, the compiler echoes the bare name back.
+    if !output.status.success() || !path.is_absolute() || !path.exists() {
+        panic!(
+            "the `static-libstdcxx` feature needs libstdc++.a, which {} could not find; \
+             install the static libstdc++ package (for example libstdc++-<version>-dev \
+             or libstdc++-static)",
+            compiler.path().display()
+        );
+    }
+    println!(
+        "cargo:rustc-link-search=native={}",
+        path.parent().unwrap().display()
+    );
+    println!("cargo:rustc-link-lib=static:-bundle=stdc++");
 }
 
 /// The C++ standard library to link on targets other than Apple and WASI,
