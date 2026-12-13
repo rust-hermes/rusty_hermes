@@ -314,9 +314,10 @@ impl Runtime {
             raw,
             _not_send_sync: PhantomData,
         };
-        // Build the crate's JavaScript helpers before any user code can
-        // replace the globals they use. Best effort: if this fails, they are
-        // built on first use instead.
+        // Capture the intrinsics the crate's JavaScript helpers use before
+        // any user code can replace them; the helpers themselves are compiled
+        // on first use. Best effort: if this fails, the intrinsics are
+        // captured on first use instead.
         let _ = helpers::install(&rt);
         Ok(rt)
     }

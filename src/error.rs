@@ -14,6 +14,24 @@ use crate::value::is_pointer_kind;
 /// value as the runtime's last exception. A JS exception becomes
 /// [`Error::JsException`], a native failure [`Error::Native`].
 pub(crate) fn check_error(rt: *mut HermesRt) -> Result<()> {
+    check_error_slow(rt)
+}
+
+/// [`check_error`] after a binding function that returns a value.
+///
+/// On failure those functions return `undefined`, and a successful call
+/// leaves no error pending (an error a host callback set is cleared when it
+/// is thrown into JavaScript). So any other result means success, and the
+/// engine is only asked when the result is `undefined`.
+#[inline]
+pub(crate) fn check_value_error(rt: *mut HermesRt, raw: &HermesValue) -> Result<()> {
+    if raw.kind != HermesValueKind_Undefined {
+        return Ok(());
+    }
+    check_error_slow(rt)
+}
+
+fn check_error_slow(rt: *mut HermesRt) -> Result<()> {
     unsafe {
         if !hermes__Runtime__HasPendingError(rt) {
             return Ok(());

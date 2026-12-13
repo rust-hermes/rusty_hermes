@@ -1,0 +1,18 @@
+# Benchmarks comparing rusty_hermes with Hermes used directly from C++
+# through JSI, and with the stock `hermes` command-line tool. See README.md.
+#
+# A workspace member, so it shares the target dir and therefore the Hermes
+# build. It depends on libhermes-sys directly only to read its build
+# directory (DEP_HERMES_BUILD_DIR) and compile the C++ harness against it.
+[package]
+name = "rusty_hermes_benches"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+rusty_hermes = { path = ".." }
+libhermes-sys = { path = "../libhermes-sys" }
+
+[build-dependencies]
+cc = "1"

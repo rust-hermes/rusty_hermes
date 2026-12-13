@@ -7,7 +7,7 @@
 //! called on.
 
 use std::ffi::c_void;
-use std::mem::ManuallyDrop;
+use std::mem::{ManuallyDrop, MaybeUninit};
 
 use libhermes_sys::*;
 
@@ -157,9 +157,20 @@ unsafe fn with_args<'rt, T>(
         unsafe { std::slice::from_raw_parts(borrowed.as_ptr().cast(), borrowed.len()) }
     };
     if raws.len() <= INLINE_ARGS {
-        let inline: [ManuallyDrop<Value<'rt>>; INLINE_ARGS] =
-            std::array::from_fn(|i| wrap(raws.get(i).copied().unwrap_or(UNDEFINED)));
-        f(as_values(&inline[..raws.len()]))
+        // Only the slots in use are written.
+        let mut inline = [const { MaybeUninit::<ManuallyDrop<Value<'rt>>>::uninit() }; INLINE_ARGS];
+        for (slot, &raw) in inline.iter_mut().zip(raws) {
+            slot.write(wrap(raw));
+        }
+        // SAFETY: the first `raws.len()` slots were just initialized, and
+        // `MaybeUninit<T>` has the layout of `T`.
+        let used = unsafe {
+            std::slice::from_raw_parts(
+                inline.as_ptr().cast::<ManuallyDrop<Value<'rt>>>(),
+                raws.len(),
+            )
+        };
+        f(as_values(used))
     } else {
         let heap: Vec<ManuallyDrop<Value<'rt>>> = raws.iter().copied().map(wrap).collect();
         f(as_values(&heap))
