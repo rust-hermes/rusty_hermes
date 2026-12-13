@@ -69,8 +69,18 @@ jobs:
         if: runner.os == 'Windows'
         run: choco install ninja --no-progress
       # Puts the MSVC tools that CMake looks up by name (rc, mt, ml64) on PATH.
-      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Set up the MSVC environment
         if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          # Exports what vcvars64.bat adds or changes in the environment.
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$' -and [Environment]::GetEnvironmentVariable($Matches[1]) -ne $Matches[2]) {
+              "$($Matches[1])=$($Matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            }
+          }
       - name: Install wasi-sdk and wasmtime
         if: matrix.target == 'wasm32-wasip3'
         run: |
@@ -80,7 +90,7 @@ jobs:
           echo "STRIP=$sdk/bin/llvm-strip --strip-debug" >> "$GITHUB_ENV"
       - if: matrix.target == 'wasm32-wasip3'
         uses: bytecodealliance/actions/wasmtime/setup@v1
-      - uses: mozilla-actions/sccache-action@v0.0.9
+      - uses: mozilla-actions/sccache-action@v0.0.11
       - name: Build the engine
         env:
           RUSTY_HERMES_FROM_SOURCE: "1"
@@ -106,7 +116,7 @@ jobs:
           # Git Bash on Windows.
           RUSTY_HERMES_ARCHIVE: ${{ github.workspace }}/dist/${{ steps.package.outputs.name }}.tar.gz
         run: cargo test -p rusty_hermes --release --target ${{ matrix.target }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.package.outputs.name }}
           path: dist/${{ steps.package.outputs.name }}.tar.gz
@@ -123,12 +133,12 @@ jobs:
           ref: ${{ inputs.ref }}
       - run: rustup update stable
       # RUSTC_WRAPPER is set for every job, so cargo needs sccache here too.
-      - uses: mozilla-actions/sccache-action@v0.0.9
+      - uses: mozilla-actions/sccache-action@v0.0.11
       - id: version
         run: |
           version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "libhermes-sys") | .version')
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           path: mirror/libhermes-sys/v${{ steps.version.outputs.version }}
           merge-multiple: true
@@ -147,7 +157,7 @@ jobs:
           export RUSTY_HERMES_MIRROR="file://$PWD/mirror"
           cargo run -p rusty_hermes --example hello
           test -f "$RUSTY_HERMES_CACHE_DIR"/libhermes-*-x86_64-unknown-linux-gnu.tar.gz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: SHA256SUMS
           path: mirror/libhermes-sys/v${{ steps.version.outputs.version }}/SHA256SUMS

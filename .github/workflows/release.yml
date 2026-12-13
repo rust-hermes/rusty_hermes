@@ -112,7 +112,7 @@ jobs:
           ref: ${{ needs.version.outputs.sha }}
       - run: rustup update stable
       - if: needs.engines.result == 'success'
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true

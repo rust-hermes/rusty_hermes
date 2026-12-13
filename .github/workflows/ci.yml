@@ -45,9 +45,19 @@ jobs:
         if: runner.os == 'Windows'
         run: choco install ninja --no-progress
       # Puts the MSVC tools that CMake looks up by name (rc, mt, ml64) on PATH.
-      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Set up the MSVC environment
         if: runner.os == 'Windows'
-      - uses: mozilla-actions/sccache-action@v0.0.9
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          # Exports what vcvars64.bat adds or changes in the environment.
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$' -and [Environment]::GetEnvironmentVariable($Matches[1]) -ne $Matches[2]) {
+              "$($Matches[1])=$($Matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            }
+          }
+      - uses: mozilla-actions/sccache-action@v0.0.11
       - name: Build
         run: cargo build --workspace --all-targets --verbose
       - name: Run tests
@@ -83,7 +93,7 @@ jobs:
       - uses: bytecodealliance/actions/wasmtime/setup@v1
       # Rust 1.100 or later.
       - run: rustup update stable && rustup target add wasm32-wasip3
-      - uses: mozilla-actions/sccache-action@v0.0.9
+      - uses: mozilla-actions/sccache-action@v0.0.11
       - name: Run tests under wasmtime
         run: cargo test -p rusty_hermes --target wasm32-wasip3 --verbose
       - name: sccache stats
@@ -101,7 +111,7 @@ jobs:
           submodules: true
       - run: rustup update stable
       - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build
-      - uses: mozilla-actions/sccache-action@v0.0.9
+      - uses: mozilla-actions/sccache-action@v0.0.11
       - name: Run tests
         run: cargo test -p rusty_hermes --features memory-instrumentation --verbose
       - name: sccache stats
@@ -133,7 +143,7 @@ jobs:
       # configure checks link against (the tests use rustc's instead).
       - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build clang libclang-rt-18-dev
       - run: rustup toolchain install nightly --profile minimal
-      - uses: mozilla-actions/sccache-action@v0.0.9
+      - uses: mozilla-actions/sccache-action@v0.0.11
       # An explicit --target keeps RUSTFLAGS away from build scripts and proc
       # macros, which must not be instrumented. Doctests are left out: they
       # would need RUSTDOCFLAGS and a second link of every example.
