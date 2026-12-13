@@ -1,9 +1,15 @@
 [package]
 name = "rusty_hermes_macros"
 version = "0.2.1"
-edition = "2024"
+edition.workspace = true
+rust-version.workspace = true
 description = "Derive macros for rusty_hermes (IntoJs, FromJs, hermes_op)"
-license = "MIT"
+authors.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
 
 [lib]
 proc-macro = true
