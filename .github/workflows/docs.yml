@@ -2,26 +2,26 @@ name: Build docs
 on:
   push:
     branches: ["main"]
+  workflow_dispatch:
 # Pages runs one deployment at a time: queue new runs behind the one in
 # progress instead of letting them collide. Only the newest queued run is kept.
 concurrency:
   group: pages
   cancel-in-progress: false
+permissions:
+  contents: read
 env:
   CARGO_TERM_COLOR: always
-  SCCACHE_GHA_ENABLED: "true"
-  RUSTC_WRAPPER: sccache
-  CMAKE_C_COMPILER_LAUNCHER: sccache
-  CMAKE_CXX_COMPILER_LAUNCHER: sccache
+  # libhermes-sys/build.rs skips building the engine under DOCS_RS:
+  # rustdoc does not link, so the docs come out the same.
+  DOCS_RS: "1"
+  # Fail on broken intra-doc links and other rustdoc warnings.
+  RUSTDOCFLAGS: "-D warnings"
 jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
-        with:
-          submodules: true
-      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zip libreadline-dev
-      - uses: mozilla-actions/sccache-action@v0.0.9
       - name: Build Docs
         run: cargo doc --no-deps
       - name: Add redirect
