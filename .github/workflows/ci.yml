@@ -45,18 +45,8 @@ jobs:
         if: runner.os == 'Windows'
         run: choco install ninja --no-progress
       # Puts the MSVC tools that CMake looks up by name (rc, mt, ml64) on PATH.
-      - name: Set up the MSVC environment
+      - uses: ilammy/msvc-dev-cmd@v1
         if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          # Exports what vcvars64.bat adds or changes in the environment.
-          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
-            if ($_ -match '^([^=]+)=(.*)$' -and [Environment]::GetEnvironmentVariable($Matches[1]) -ne $Matches[2]) {
-              "$($Matches[1])=$($Matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            }
-          }
       - uses: mozilla-actions/sccache-action@v0.0.11
       - name: Build
         run: cargo build --workspace --all-targets --verbose
