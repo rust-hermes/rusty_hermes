@@ -132,7 +132,7 @@ pub(crate) fn clear_pending<T>(rt: *mut HermesRt, value: T) -> T {
 
 /// Take ownership of a `len`-byte string allocated by the binding, or `None`
 /// if null. The bytes may contain NULs.
-unsafe fn take_c_string(ptr: *mut std::os::raw::c_char, len: usize) -> Option<String> {
+pub(crate) unsafe fn take_c_string(ptr: *mut std::os::raw::c_char, len: usize) -> Option<String> {
     if ptr.is_null() {
         return None;
     }

@@ -494,3 +494,24 @@ impl RuntimeConfigBuilder {
         self.0
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Error, Runtime};
+
+    #[test]
+    fn failed_creation_reports_the_engine_reason() {
+        let mut config = RuntimeConfig::builder().build();
+        // A value the binding rejects, which no builder method can set.
+        config.raw.gc_should_release_unused = 99;
+        match Runtime::with_config(config) {
+            Err(Error::RuntimeError(message)) => assert_eq!(
+                message,
+                "failed to create Hermes runtime: invalid gc_should_release_unused"
+            ),
+            Err(other) => panic!("unexpected error: {other:?}"),
+            Ok(_) => panic!("the runtime was created"),
+        }
+    }
+}

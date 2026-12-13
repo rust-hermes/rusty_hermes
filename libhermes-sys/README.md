@@ -82,39 +82,21 @@ compiler sees them), so a change to one without the other fails
 - `hermes-debug` — build the engine as a Debug build with assertions (also `HERMES_DEBUG=1`).
 - `intl` — enable ECMA-402 Intl (Apple platforms only).
 - `memory-instrumentation` — enable heap snapshots.
+- `static-libstdcxx` — link libstdc++ statically (Linux and other targets that use libstdc++).
 
 ## Installation
 
-Install the required build dependencies:
-
-**Ubuntu**
-
-```
-apt install cmake git ninja-build python zip libreadline-dev
+```toml
+libhermes-sys = "0.5"
 ```
 
-**Arch**
-
-```
-pacman -S cmake git ninja python zip readline
-```
-
-**macOS via Homebrew**
-
-```
-brew install cmake git ninja
-```
-
-**Windows**
-
-Install the Visual Studio Build Tools with the "Desktop development with C++"
-workload, then:
-
-```
-winget install Kitware.CMake Ninja-build.Ninja Git.Git
-```
-
-Add to your **Cargo.toml**:
+From crates.io, the build downloads a prebuilt Hermes engine, checked against
+the SHA-256 checksums in `prebuilt.sha256`, instead of compiling Hermes. A git
+dependency or a checkout of the repository builds from source instead. See the
+[rusty_hermes README](https://github.com/rust-hermes/rusty_hermes#installation)
+for the supported targets, the environment variables that choose between the
+two (`RUSTY_HERMES_FROM_SOURCE`, `RUSTY_HERMES_ARCHIVE`, `RUSTY_HERMES_MIRROR`,
+`RUSTY_HERMES_CACHE_DIR`) and the dependencies of a source build:
 
 ```toml
 libhermes-sys = { git = "https://github.com/rust-hermes/rusty_hermes", branch = "main" }

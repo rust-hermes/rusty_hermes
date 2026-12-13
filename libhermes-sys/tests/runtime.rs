@@ -148,6 +148,52 @@ fn default_config_matches_engine_defaults() {
     }
 }
 
+unsafe fn take_create_error() -> Option<String> {
+    unsafe {
+        let mut len = 0;
+        let ptr = hermes__Runtime__TakeCreateError(&mut len);
+        if ptr.is_null() {
+            assert_eq!(len, 0);
+            return None;
+        }
+        let bytes = std::slice::from_raw_parts(ptr.cast::<u8>(), len);
+        let message = String::from_utf8(bytes.to_vec()).unwrap();
+        hermes__Free(ptr.cast());
+        Some(message)
+    }
+}
+
+#[test]
+fn failed_creation_reports_why() {
+    unsafe {
+        let mut cfg = std::mem::MaybeUninit::<HermesRuntimeConfig>::uninit();
+        hermes__RuntimeConfig__Default(cfg.as_mut_ptr());
+        let mut cfg = cfg.assume_init();
+        cfg.gc_should_release_unused = 99;
+
+        assert!(hermes__Runtime__NewWithConfig(&cfg).is_null());
+        assert_eq!(
+            take_create_error().as_deref(),
+            Some("invalid gc_should_release_unused")
+        );
+        // Taking the reason clears it.
+        assert_eq!(take_create_error(), None);
+
+        // A later success clears an untaken reason.
+        assert!(hermes__Runtime__NewWithConfig(&cfg).is_null());
+        let rt = hermes__Runtime__New();
+        assert!(!rt.is_null());
+        assert_eq!(take_create_error(), None);
+        hermes__Runtime__Delete(rt);
+
+        // The reason belongs to the thread whose creation failed.
+        assert!(hermes__Runtime__NewWithConfig(&cfg).is_null());
+        let other = std::thread::spawn(|| take_create_error()).join().unwrap();
+        assert_eq!(other, None);
+        assert!(take_create_error().is_some());
+    }
+}
+
 #[test]
 fn interrupt_handle_survives_runtime_deletion() {
     unsafe {

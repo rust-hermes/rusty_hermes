@@ -131,6 +131,9 @@ void hermes__Free(void* ptr) {
 
 // Flatten an engine configuration into the C struct. The tripwire callback
 // cannot be represented and is left unset.
+// C++ linkage for this helper, which can throw: MSVC's /EHsc assumes that
+// functions with C linkage never do, and drops the handlers around them.
+extern "C++" {
 static void fill_config(
     const ::hermes::vm::RuntimeConfig& def,
     struct HermesRuntimeConfig* out) {
@@ -203,6 +206,7 @@ static void fill_config(
   out->gc_tripwire_user_data = nullptr;
   out->gc_tripwire_finalizer = nullptr;
 }
+} // extern "C++"
 
 void hermes__RuntimeConfig__Default(struct HermesRuntimeConfig* out) {
   fill_config(::hermes::vm::RuntimeConfig(), out);
@@ -249,6 +253,9 @@ int hermes__GCTripwireContext__CreateSnapshotToFile(
 // Runtime lifecycle
 // ---------------------------------------------------------------------------
 
+// C++ linkage for this helper, which can throw: MSVC's /EHsc assumes that
+// functions with C linkage never do, and drops the handlers around them.
+extern "C++" {
 static HermesRt* finish_new_runtime(
     std::unique_ptr<facebook::hermes::HermesRuntime> runtime) {
   std::unique_ptr<HermesRt> hrt(new HermesRt());
@@ -261,16 +268,56 @@ static HermesRt* finish_new_runtime(
           .getPropertyAsFunction(r, "keys"));
   return hrt.release();
 }
+} // extern "C++"
 
 HermesRt* hermes__Runtime__New(void) {
+  hermes_binding::clear_create_error();
   try {
     return finish_new_runtime(facebook::hermes::makeHermesRuntime());
   } catch (...) {
+    // Classified in common.cc, like every other error of the binding.
+    hermes_binding::record_create_exception();
     return nullptr;
   }
 }
 
+} // extern "C"
+
+// The binding's own checks on the configuration. They report without
+// throwing: on macOS, a std::invalid_argument thrown here was not matched by
+// `catch (const std::exception&)`, so the reason was lost.
+static const char* invalid_config_reason(const HermesRuntimeConfig* cfg) {
+  switch (cfg->gc_should_release_unused) {
+    case HermesReleaseUnused_None:
+    case HermesReleaseUnused_Old:
+    case HermesReleaseUnused_YoungOnFull:
+    case HermesReleaseUnused_YoungAlways:
+      break;
+    default:
+      return "invalid gc_should_release_unused";
+  }
+  switch (cfg->compilation_mode) {
+    case HermesCompilationMode_Smart:
+    case HermesCompilationMode_ForceEager:
+    case HermesCompilationMode_ForceLazy:
+      break;
+    default:
+      return "invalid compilation_mode";
+  }
+  return nullptr;
+}
+
+extern "C" {
+
 HermesRt* hermes__Runtime__NewWithConfig(const HermesRuntimeConfig* cfg) {
+  hermes_binding::clear_create_error();
+  if (const char* reason = invalid_config_reason(cfg)) {
+    hermes_binding::set_create_error(reason);
+    if (cfg->gc_tripwire_finalizer) {
+      cfg->gc_tripwire_finalizer(cfg->gc_tripwire_user_data);
+    }
+    return nullptr;
+  }
   // Take ownership of the tripwire state first, so it is finalized on every
   // path out of this function.
   std::shared_ptr<TripwireHolder> tripwire;
@@ -284,6 +331,8 @@ HermesRt* hermes__Runtime__NewWithConfig(const HermesRuntimeConfig* cfg) {
       cfg->gc_tripwire_finalizer(cfg->gc_tripwire_user_data);
     }
   } catch (...) {
+    // Classified in common.cc, like every other error of the binding.
+    hermes_binding::record_create_exception();
     if (cfg->gc_tripwire_finalizer) {
       cfg->gc_tripwire_finalizer(cfg->gc_tripwire_user_data);
     }
@@ -385,8 +434,14 @@ HermesRt* hermes__Runtime__NewWithConfig(const HermesRuntimeConfig* cfg) {
     return finish_new_runtime(
         facebook::hermes::makeHermesRuntime(builder.build()));
   } catch (...) {
+    // Classified in common.cc, like every other error of the binding.
+    hermes_binding::record_create_exception();
     return nullptr;
   }
+}
+
+char* hermes__Runtime__TakeCreateError(size_t* out_len) {
+  return hermes_binding::take_create_error(out_len);
 }
 
 void hermes__Runtime__Delete(HermesRt* hrt) {
@@ -435,11 +490,18 @@ struct CRuntimeData {
 
 // Hermes keeps runtime data in a DenseMap that reserves these two UUIDs as
 // its empty and tombstone keys (UUIDInfo in hermes.cpp).
+// C++ linkage for this helper, which can throw: MSVC's /EHsc assumes that
+// functions with C linkage never do, and drops the handlers around them.
+extern "C++" {
 static bool runtime_data_key_is_reserved(uint64_t hi, uint64_t lo) {
   return (hi == 0 && lo == 0) ||
       (hi == UINT64_MAX && lo == 0xFFFF0FFFFFFFFFFFull);
 }
+} // extern "C++"
 
+// C++ linkage for this helper, which can throw: MSVC's /EHsc assumes that
+// functions with C linkage never do, and drops the handlers around them.
+extern "C++" {
 static jsi::UUID runtime_data_uuid(uint64_t hi, uint64_t lo) {
   return jsi::UUID(
       static_cast<uint32_t>(hi >> 32),
@@ -448,14 +510,19 @@ static jsi::UUID runtime_data_uuid(uint64_t hi, uint64_t lo) {
       static_cast<uint16_t>(lo >> 48),
       lo & 0xFFFFFFFFFFFFull);
 }
+} // extern "C++"
 
 // The slot stored under the key, or null. Every entry in the map was put
 // there by hermes__Runtime__SetData: nothing else can reach the jsi::Runtime.
+// C++ linkage for this helper, which can throw: MSVC's /EHsc assumes that
+// functions with C linkage never do, and drops the handlers around them.
+extern "C++" {
 static CRuntimeData* runtime_data_slot(HermesRt* hrt, uint64_t hi, uint64_t lo) {
   if (hrt->deleting || runtime_data_key_is_reserved(hi, lo)) return nullptr;
   return static_cast<CRuntimeData*>(const_cast<void*>(
       rt(hrt).getRuntimeDataImpl(runtime_data_uuid(hi, lo))));
 }
+} // extern "C++"
 
 bool hermes__Runtime__SetData(
     HermesRt* hrt,

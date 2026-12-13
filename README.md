@@ -294,7 +294,52 @@ starts with `Out of memory`, and the runtime remains usable afterwards.
 
 ## Installation
 
-Install the required build dependencies:
+Add to your **Cargo.toml**:
+
+```toml
+rusty_hermes = "0.4"
+```
+
+From crates.io, the build downloads a prebuilt Hermes engine (about 5 MB)
+instead of compiling Hermes, so a new project builds in seconds and needs no
+CMake or C++ toolchain beyond the usual linker, only `curl` and `tar`.
+Downloads are checked against SHA-256 checksums published with the crate and
+cached in `~/.cache/rusty_hermes` (`~/Library/Caches/rusty_hermes` on macOS,
+`%LOCALAPPDATA%\rusty_hermes` on Windows), so every project shares one copy.
+
+Prebuilt engines exist for `x86_64`/`aarch64` Linux (glibc), Apple silicon
+macOS, `x86_64` Windows (MSVC) and `wasm32-wasip3`, with the default features.
+Other targets (Intel macOS among them), the `memory-instrumentation`, `intl`
+and `hermes-debug` features, and Windows builds with a static C runtime
+(`+crt-static`) need Hermes built from source, through the git dependency
+below.
+
+| Variable | Effect |
+| --- | --- |
+| `RUSTY_HERMES_FROM_SOURCE=1` / `0` | Build Hermes from source, or use a prebuilt engine even in a git checkout |
+| `RUSTY_HERMES_ARCHIVE=<path>` | Use this prebuilt engine file as is, for offline builds |
+| `RUSTY_HERMES_MIRROR=<url>` | Download from a mirror of the GitHub releases instead (`<url>/libhermes-sys/v<version>/<file>`) |
+| `RUSTY_HERMES_CACHE_DIR=<dir>` | Cache downloads here |
+
+For a self-contained Linux binary, enable the `static-libstdcxx` feature to
+link libstdc++ statically; the binary then depends only on libc, libm and
+libgcc_s. It works with the prebuilt engines. It needs the static libstdc++
+archive (in `libstdc++-<version>-dev` on Debian/Ubuntu, `libstdc++-static` on
+Fedora) and a C++ compiler to locate it. Avoid it if the same process also
+loads other C++ libraries that share standard library types with Hermes
+across their APIs. On macOS, Windows and WebAssembly it does nothing.
+
+### Building from source
+
+A git dependency, or a checkout of this repository, builds Hermes from source
+by default, because a prebuilt engine is made for a released version and may
+not match unreleased changes:
+
+```toml
+rusty_hermes = { git = "https://github.com/rust-hermes/rusty_hermes", branch = "main" }
+```
+
+Install the build dependencies first:
 
 **Ubuntu**
 
@@ -323,24 +368,18 @@ workload, then:
 winget install Kitware.CMake Ninja-build.Ninja Git.Git
 ```
 
-Add to your **Cargo.toml**:
-
-```toml
-rusty_hermes = { git = "https://github.com/rust-hermes/rusty_hermes", branch = "main" }
-```
-
-The Hermes engine is built from source on first build (this takes a while)
-and is always built optimized, even in `cargo build` debug profiles. Set
-`HERMES_DEBUG=1` or enable the `hermes-debug` feature for a Debug engine with
-assertions. The `intl` feature enables ECMA-402 `Intl` on Apple platforms,
-which are the only ones Hermes ships a native Intl backend for.
+The engine is built on first build (this takes a while) and is always built
+optimized, even in `cargo build` debug profiles. Set `HERMES_DEBUG=1` or
+enable the `hermes-debug` feature for a Debug engine with assertions. The `intl` feature enables ECMA-402 `Intl` on Apple
+platforms, which are the only ones Hermes ships a native Intl backend for.
 
 ## WebAssembly
 
 The crate builds for `wasm32-wasip3` and runs under [wasmtime](https://wasmtime.dev)
-51 or later. The engine build needs [wasi-sdk](https://github.com/WebAssembly/wasi-sdk)
-34 or later, with `WASI_SDK_PATH` pointing at it, and the target needs Rust
-1.100 or later:
+51 or later, and the target needs Rust 1.100 or later. Building the engine
+from source needs [wasi-sdk](https://github.com/WebAssembly/wasi-sdk) 34 or
+later, with `WASI_SDK_PATH` pointing at it; the prebuilt engine includes the
+C++ runtime it needs, so it does not:
 
 ```
 rustup target add wasm32-wasip3

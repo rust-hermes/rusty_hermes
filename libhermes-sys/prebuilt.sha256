@@ -1,0 +1,4 @@
+# SHA-256 of the prebuilt Hermes engines for this version of libhermes-sys,
+# checked by build.rs after download. The repository keeps only this header:
+# the Release workflow appends the SHA256SUMS of the engines it just built
+# before publishing the crate. See RELEASING.md.

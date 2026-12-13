@@ -1,0 +1,153 @@
+name: Prebuilt engines
+# Builds the prebuilt Hermes engines that libhermes-sys downloads and tests
+# each one, packed, and once more through build.rs's download path. It
+# publishes nothing: the Release workflow calls it with the commit to build and
+# attaches the engines, which it uploads as artifacts, to the
+# libhermes-sys/v<version> release. Run by hand or on a pull request, it is a
+# dry run. See RELEASING.md.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit to build
+        type: string
+        required: true
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/prebuilt.yml
+      - ci/package-prebuilt.sh
+      - libhermes-sys/build.rs
+# Called by Release, the group carries that workflow's name, so no dry run can
+# cancel a release's build.
+concurrency:
+  group: prebuilt-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  SCCACHE_GHA_ENABLED: "true"
+  RUSTC_WRAPPER: sccache
+  CMAKE_C_COMPILER_LAUNCHER: sccache
+  CMAKE_CXX_COMPILER_LAUNCHER: sccache
+  # The oldest macOS the prebuilt engines run on.
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
+  WASI_SDK_VERSION: "34"
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      # One engine per target, with the default features: features that
+      # change the engine (`memory-instrumentation`, `intl`, `hermes-debug`)
+      # build from source.
+      matrix:
+        include:
+          # Linux engines are built on the oldest supported Ubuntu, so that
+          # they link against the libstdc++ of older distributions too.
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
+          - { target: aarch64-apple-darwin, os: macos-15 }
+          - { target: x86_64-pc-windows-msvc, os: windows-2025 }
+          - { target: wasm32-wasip3, os: ubuntu-24.04 }
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
+          submodules: true
+      - run: rustup update stable && rustup target add ${{ matrix.target }}
+      - name: Install build dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build
+      - name: Install build dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: brew install cmake ninja
+      - name: Install build dependencies (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ninja --no-progress
+      # Puts the MSVC tools that CMake looks up by name (rc, mt, ml64) on PATH.
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Install wasi-sdk and wasmtime
+        if: matrix.target == 'wasm32-wasip3'
+        run: |
+          curl -sSfL "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_SDK_VERSION}/wasi-sdk-${WASI_SDK_VERSION}.0-x86_64-linux.tar.gz" | tar -xz -C "$RUNNER_TEMP"
+          sdk="$RUNNER_TEMP/wasi-sdk-${WASI_SDK_VERSION}.0-x86_64-linux"
+          echo "WASI_SDK_PATH=$sdk" >> "$GITHUB_ENV"
+          echo "STRIP=$sdk/bin/llvm-strip --strip-debug" >> "$GITHUB_ENV"
+      - if: matrix.target == 'wasm32-wasip3'
+        uses: bytecodealliance/actions/wasmtime/setup@v1
+      - uses: mozilla-actions/sccache-action@v0.0.11
+      - name: Build the engine
+        env:
+          RUSTY_HERMES_FROM_SOURCE: "1"
+          RUSTY_HERMES_PACKAGE_DIR: ${{ github.workspace }}/dist
+        run: >
+          cargo build -p libhermes-sys --release --verbose
+          --target ${{ matrix.target }}
+      # Cargo runs in the default shell, PowerShell on Windows: in Git Bash,
+      # Git's /usr/bin/link shadows the MSVC linker. Packaging needs bash.
+      - name: Package
+        id: package
+        shell: bash
+        run: |
+          ci/package-prebuilt.sh dist
+          echo "name=$(basename dist/*.tar.gz .tar.gz)" >> "$GITHUB_OUTPUT"
+      # The test suite against the packed engine, as a user would get it. It
+      # runs in the release profile of the engine build above because a few
+      # tests compile bytecode with the `hermesc` they find in that build;
+      # the engine itself is linked from the packed archive.
+      - name: Test the prebuilt engine
+        env:
+          # The workspace path is native on every OS, which $PWD is not in
+          # Git Bash on Windows.
+          RUSTY_HERMES_ARCHIVE: ${{ github.workspace }}/dist/${{ steps.package.outputs.name }}.tar.gz
+        run: cargo test -p rusty_hermes --release --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: dist/${{ steps.package.outputs.name }}.tar.gz
+          if-no-files-found: error
+
+  # Downloads an engine through build.rs's own path: mirror URL, checksum
+  # check and cache, with the checksums of this run.
+  check-download:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
+      - run: rustup update stable
+      # RUSTC_WRAPPER is set for every job, so cargo needs sccache here too.
+      - uses: mozilla-actions/sccache-action@v0.0.11
+      - id: version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "libhermes-sys") | .version')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v8
+        with:
+          path: mirror/libhermes-sys/v${{ steps.version.outputs.version }}
+          merge-multiple: true
+      - name: Checksums
+        working-directory: mirror/libhermes-sys/v${{ steps.version.outputs.version }}
+        run: |
+          sha256sum *.tar.gz | tee SHA256SUMS
+          cat SHA256SUMS >> "$GITHUB_WORKSPACE/libhermes-sys/prebuilt.sha256"
+      # An example rather than the test suite, which needs a `hermesc` from a
+      # source build; the build jobs already ran the suite on every engine.
+      - name: Run with a downloaded engine
+        env:
+          RUSTY_HERMES_FROM_SOURCE: "0"
+          RUSTY_HERMES_CACHE_DIR: ${{ runner.temp }}/rusty_hermes
+        run: |
+          export RUSTY_HERMES_MIRROR="file://$PWD/mirror"
+          cargo run -p rusty_hermes --example hello
+          test -f "$RUSTY_HERMES_CACHE_DIR"/libhermes-*-x86_64-unknown-linux-gnu.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: SHA256SUMS
+          path: mirror/libhermes-sys/v${{ steps.version.outputs.version }}/SHA256SUMS
