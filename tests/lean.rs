@@ -7,7 +7,7 @@
 use rusty_hermes::{Function, Runtime, Value};
 
 /// Bytecode of the linked engine's version: the crate's helper script, which
-/// evaluates to an object holding `constructorFactory`.
+/// evaluates to a function.
 const BYTECODE: &[u8] = include_bytes!("../src/helpers.hbc");
 
 #[test]
@@ -15,8 +15,7 @@ fn runs_bytecode() {
     let rt = Runtime::new().unwrap();
     assert!(Runtime::is_hermes_bytecode(BYTECODE));
     let helpers = rt.eval_bytes(BYTECODE, "helpers.js").unwrap();
-    let helpers = helpers.into_object().unwrap();
-    assert!(helpers.get("constructorFactory").unwrap().is_object());
+    assert!(helpers.into_function().is_ok());
 
     let prepared = rt.prepare_javascript_bytes(BYTECODE, "helpers.js").unwrap();
     let again = rt.evaluate_prepared_javascript(&prepared).unwrap();
